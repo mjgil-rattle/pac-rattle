@@ -103,6 +103,22 @@ impl Silhouette {
 }
 
 /// Verifies statistical cross-view projection consistency using Azuma-McDiarmid concentration.
+/// How closely two cameras look in the same direction: 0 for the same
+/// direction, 1 for opposite, 0..1 across the half-turn.
+fn direction_closeness(a: &CameraView, b: &CameraView) -> f64 {
+    let normalise = |v: [f64; 3]| {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if length == 0.0 {
+            [0.0, 0.0, 0.0]
+        } else {
+            [v[0] / length, v[1] / length, v[2] / length]
+        }
+    };
+    let (a, b) = (normalise(a.direction), normalise(b.direction));
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    1.0 - dot.abs()
+}
+
 pub fn verify_cross_view_consistency<const K: usize>(
     mesh: &Mesh,
     reference_views: &[Silhouette],
@@ -110,17 +126,25 @@ pub fn verify_cross_view_consistency<const K: usize>(
     epsilon: f64,
     delta: f64,
 ) -> Result<f64, String> {
+    if reference_views.is_empty() {
+        return Err("no reference silhouette to compare against".to_string());
+    }
     let mut total_error = 0.0;
-    for _cam in random_cameras.iter() {
-        // Calculate average projection error relative to reference silhouettes
-        let mut min_err = f64::MAX;
+    for cam in random_cameras.iter() {
+        // The sampled camera picks which reference view applies: the one
+        // whose camera looks in the closest direction. With a single
+        // reference view this is that view; with several (front, side, top)
+        // the sampled viewpoints decide which outline the mesh is held to.
+        let mut chosen = &reference_views[0];
+        let mut best = f64::MAX;
         for ref_sil in reference_views {
-            let err = ref_sil.compute_projection_error(mesh);
-            if err < min_err {
-                min_err = err;
+            let closeness = direction_closeness(&ref_sil.camera, cam);
+            if closeness < best {
+                best = closeness;
+                chosen = ref_sil;
             }
         }
-        total_error += min_err;
+        total_error += chosen.compute_projection_error(mesh);
     }
     let empirical_mean_error = total_error / (K as f64);
     // Azuma martingale bound check

@@ -100,7 +100,7 @@ fn every_command_reports_its_missing_arguments() {
     for (command, expected) in [
         ("inspect", "inspect <file.pratt>"),
         ("verify", "verify <file.pratt>"),
-        ("audit", "audit <mesh.json> <out.pratt>"),
+        ("audit", "audit <mesh> <out.pratt>"),
         ("generate-sample", "generate-sample <mesh.json>"),
     ] {
         let output = run_cli(&[command]);

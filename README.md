@@ -115,7 +115,7 @@ pac-rattle-verify verify paladin.pratt
 | Command | Effect |
 | --- | --- |
 | `generate-sample <mesh.json>` | Writes a genus-0, watertight humanoid mesh that satisfies the default measurement spec. |
-| `audit <mesh> <out.pratt>` | Runs the eight audits; writes a signed certificate, or exits non-zero without writing one. |
+| `audit <mesh> <out.pratt> [spec.json]` | Runs the nine audits against a specification (reference, derived for a glTF model, or a spec file); writes a signed certificate, or exits non-zero without writing one. |
 | `inspect <file.pratt>` | Prints the asset metadata, the measured dimensions, and the `(ε, δ, α)` bounds each claim was proven under. |
 | `verify <file.pratt>` | Checks the certificate signature and each claim: topology, manifoldness, projection error, deformation strain, and the conformal aesthetic lower bound. |
 
@@ -266,36 +266,36 @@ deterministic contracts asks whether a body is solid.
   
 ## Verification pipeline
 
-The pipeline in `src/orchestrator.rs` runs eight audits in order and refuses to
+The pipeline in `src/orchestrator.rs` runs nine audits in order and refuses to
 issue a certificate if any of them fails:
 
-1. **Topology** — `chi = V - E + F` must be exactly `2` (genus-0 sphere topology).
+1. **Topology** — the genus must not exceed `max_genus` (0 by default: a
+   genus-0 solid); the audit also records the shell count, the boundary edges
+   and the non-manifold edges.
 2. **Manifold, flaps and junctions** — every undirected edge must be shared by
    exactly two faces, every edge must be traversed once in each direction, the
    faces around each vertex must form a single cycle, and the surface must be a
    single connected component.
-3. **Self-intersection** — no two non-adjacent triangles may cross. A watertight,
-   orientable, genus-0 surface can still pass through itself; this is the global
-   check the local ones cannot make. Faces are triangulated properly (ear
-   clipping for concave polygons), and a crossing that involves a shared vertex
-   is still detected through the opposite edges.
+3. **Self-intersection** — no two non-adjacent triangles may cross.
 4. **Measurements** — height, width and depth must fall inside the supplied
    `Interval<f64>` tolerances.
-5. **Volumetric integrity** — the enclosed volume of the mesh must fill at
-   least `min_volumetric_ratio` of its bounding box.
-6. **Cross-view projection** — mean silhouette deviation against the reference
-   views must satisfy the Azuma–McDiarmid failure bound for `ε`, `δ`.
-7. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
+5. **Volumetric integrity** — the enclosed volume must fill at least
+   `min_volumetric_ratio` of its bounding box.
+6. **Wall thickness** — the thinnest wall, measured by an inward ray from each
+   triangle centre, must clear `min_wall_thickness_mm`.
+7. **Cross-view projection** — mean silhouette deviation against the reference
+   views must satisfy the Azuma–McDiarmid failure bound. Each sampled camera
+   selects the reference outline that looks closest to it.
+8. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
    rate must not exceed `δ`, *and* no single pose may exceed the L-infinity
-   peak ceiling. The strain is linear-blend skinning: each vertex blends the
-   bones' rotations by inverse-square distance, so the strain depends on where
-   the mesh is, not only on the pose.
-8. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
+   peak ceiling. The strain is linear-blend skinning.
+9. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
    the Bradley–Terry win probability is reported with its Hoeffding margin.
 
-Contracts 1–5 are deterministic: they hold for every input or the certificate
-is not issued. Contracts 6–8 are statistical: they hold with probability
-`1 - δ`.
+Contracts 1–6 are deterministic: they hold for every input or the certificate
+is not issued. Contracts 7–9 are statistical: the family-wise `δ` is split
+three ways across them (Bonferroni), so the chance that any of them passes a
+bad asset stays at `δ`.
 
 ## Reconciliation with the source design
 

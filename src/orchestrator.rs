@@ -34,6 +34,12 @@ impl PacRattlePipeline {
         // The L-infinity ceiling on peak strain: a hard safety limit that no
         // single pose may cross, whatever the average over poses says.
         let peak_strain_ceiling = epsilon * 1.5;
+        // Three statistical contracts, each a test at its own level. Splitting
+        // the family-wise delta across them (Bonferroni) keeps the chance
+        // that *any* of them passes a bad asset at delta or below: three
+        // contracts at delta each would be about 14%, not 5%.
+        let contract_delta = delta / 3.0;
+        let contract_alpha = alpha / 3.0;
         // ----------------------------------------------------
         // Step 0: Malformed Input Guard
         // ----------------------------------------------------
@@ -123,7 +129,7 @@ impl PacRattlePipeline {
             &self.reference_silhouettes,
             &camera_samples,
             epsilon,
-            delta,
+            contract_delta,
         )?;
         println!(
             "[7/9] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
@@ -143,7 +149,7 @@ impl PacRattlePipeline {
             &self.rest_skeleton,
             &pose_samples,
             epsilon,
-            delta,
+            contract_delta,
             peak_strain_ceiling,
         )?;
         println!(
@@ -155,8 +161,12 @@ impl PacRattlePipeline {
         // ----------------------------------------------------
         let auditor = PerceptualAuditor::new();
         let score = auditor.evaluate_aesthetic_score(0.88, 0.85);
-        let (passed_aesthetic, lower_bound, _upper_bound) =
-            auditor.verify_aesthetic_conformal(score, &self.calibration_set, alpha, 0.70)?;
+        let (passed_aesthetic, lower_bound, _upper_bound) = auditor.verify_aesthetic_conformal(
+            score,
+            &self.calibration_set,
+            contract_alpha,
+            0.70,
+        )?;
         if !passed_aesthetic {
             return Err(format!(
                 "Aesthetic audit FAILED: conformal lower bound {:.2} below threshold 0.70",
@@ -167,8 +177,8 @@ impl PacRattlePipeline {
         let (win_prob, margin) =
             BradleyTerrySolver::evaluate_pairwise_preference(bt_wins_a, bt_wins_b, delta)?;
         println!(
-            "[9/9] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2}",
-            lower_bound, win_prob, margin
+            "[9/9] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2} (family-wise delta={:.3}, split three ways)",
+            lower_bound, win_prob, margin, delta
         );
         // ----------------------------------------------------
         // Certificate Assembly and Signing

@@ -21,3 +21,4 @@ pub mod orchestrator;
 pub mod projection;
 pub mod proofs;
 pub mod rigging;
+pub mod spec;

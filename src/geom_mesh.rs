@@ -143,6 +143,38 @@ impl Mesh {
         }
     }
 
+    /// The generalized winding number of the surface at a point.
+    ///
+    /// The solid angle the triangles subtend, summed and divided by 4π
+    /// (Jacobson, Kavan, Sorkine-Hornung, SIGGRAPH 2013). It is 1 inside a
+    /// closed solid and 0 outside, and — unlike ray parity or the sign of a
+    /// volume — it stays correct on a mesh that is not perfectly watertight
+    /// or not consistently oriented: an imperfect surface gets a value near 0
+    /// or 1 rather than a wrong answer.
+    pub fn winding_number(&self, point: &Point3D) -> f64 {
+        let mut total = 0.0;
+        for face in &self.faces {
+            if face.len() < 3 {
+                continue;
+            }
+            let p0 = self.vertices[face[0]];
+            for i in 1..face.len() - 1 {
+                let p1 = self.vertices[face[i]];
+                let p2 = self.vertices[face[i + 1]];
+                total += solid_angle(point, &p0, &p1, &p2);
+            }
+        }
+        total / (4.0 * std::f64::consts::PI)
+    }
+
+    /// Whether a point is inside the solid: the winding number is nearer 1
+    /// than 0.
+    pub fn contains(&self, point: &Point3D) -> bool {
+        // The magnitude is 1 inside either way up: a consistently wound mesh
+        // may be wound inward, and the orientation contract accepts that.
+        self.winding_number(point).abs() > 0.5
+    }
+
     /// How many closed shells the surface has: the connected components.
     pub fn connected_components(&self) -> usize {
         let mut parent: Vec<usize> = (0..self.vertices.len()).collect();
@@ -1067,6 +1099,25 @@ fn segment_triangle(p0: Point3D, p1: Point3D, tri: &[Point3D; 3], eps: f64) -> b
     t >= -eps && t <= 1.0 + eps
 }
 
+/// The signed solid angle that a triangle subtends at `point`.
+///
+/// Van Oosterom and Strackee's formula:
+/// `tan(Ω/2) = a·(b×c) / (|a||b||c| + (a·b)|c| + (b·c)|a| + (c·a)|b|)`.
+fn solid_angle(point: &Point3D, a: &Point3D, b: &Point3D, c: &Point3D) -> f64 {
+    let a = sub(*a, *point);
+    let b = sub(*b, *point);
+    let c = sub(*c, *point);
+    let la = (a.x * a.x + a.y * a.y + a.z * a.z).sqrt();
+    let lb = (b.x * b.x + b.y * b.y + b.z * b.z).sqrt();
+    let lc = (c.x * c.x + c.y * c.y + c.z * c.z).sqrt();
+    if la == 0.0 || lb == 0.0 || lc == 0.0 {
+        return 0.0;
+    }
+    let numerator = a.dot(&b.cross(&c));
+    let denominator = la * lb * lc + a.dot(&b) * lc + b.dot(&c) * la + c.dot(&a) * lb;
+    2.0 * numerator.atan2(denominator)
+}
+
 /// Ray/triangle intersection (Möller–Trumbore), returning the distance along a
 /// unit `direction`, or `None`.
 fn ray_triangle(origin: Point3D, direction: Point3D, tri: &[Point3D; 3]) -> Option<f64> {
@@ -1429,6 +1480,19 @@ mod tests {
             mesh.first_self_intersection().is_some(),
             "the spike must cross the far faces"
         );
+    }
+
+    #[test]
+    fn the_winding_number_is_one_inside_a_cube_and_zero_outside() {
+        let cube = cube();
+        let inside = Point3D::new(5.0, 5.0, 5.0);
+        let outside = Point3D::new(50.0, 5.0, 5.0);
+        let w_in = cube.winding_number(&inside);
+        let w_out = cube.winding_number(&outside);
+        assert!((w_in.abs() - 1.0).abs() < 1e-6, "inside winding = {}", w_in);
+        assert!(w_out.abs() < 1e-6, "outside winding = {}", w_out);
+        assert!(cube.contains(&inside));
+        assert!(!cube.contains(&outside));
     }
 
     #[test]

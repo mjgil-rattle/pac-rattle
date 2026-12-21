@@ -218,10 +218,10 @@ fn main() {
         "audit" => {
             if args.len() < 4 {
                 eprintln!("Error: Missing mesh file or output certificate path.");
-                eprintln!("Usage: pac-rattle-verify audit <mesh.json> <out.pratt>");
+                eprintln!("Usage: pac-rattle-verify audit <mesh> <out.pratt> [spec.json]");
                 process::exit(1);
             }
-            if let Err(e) = run_audit(&args[2], &args[3]) {
+            if let Err(e) = run_audit(&args[2], &args[3], args.get(4).map(|s| s.as_str())) {
                 eprintln!("Audit failed: {}", e);
                 process::exit(1);
             }
@@ -426,7 +426,11 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
 
 /// Runs the full 7-stage PAC Rattle audit over a mesh and writes a signed
 /// `.pratt` certificate to disk.
-fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn run_audit(
+    mesh_path: &str,
+    out_path: &str,
+    spec_path: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let imported = load_mesh(mesh_path)?;
     for note in &imported.notes {
         println!("import: {}", note);
@@ -434,7 +438,33 @@ fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::
     let parts = imported.parts.len();
     let mesh = imported.merged();
 
-    let pipeline = if imported.format == pac_rattle::import::Format::GltfBinary {
+    if parts > 1 {
+        let leaves: Vec<String> = imported
+            .parts
+            .iter()
+            .map(|part| pac_rattle::crypto_cert::mesh_content_hash(&part.mesh))
+            .collect();
+        println!(
+            "part root {} over {} parts",
+            pac_rattle::crypto_cert::merkle_root(&leaves),
+            parts
+        );
+    }
+
+    let pipeline = if let Some(path) = spec_path {
+        let spec = pac_rattle::spec::Spec::load(Path::new(path))?;
+        println!(
+            "Auditing against the specification '{}' ({}).",
+            spec.name,
+            spec.hash()
+        );
+        PacRattlePipeline {
+            spec: spec.measurement,
+            reference_silhouettes: spec.silhouettes,
+            calibration_set: calibration_set(),
+            rest_skeleton: Skeleton::humanoid_rest(),
+        }
+    } else if imported.format == pac_rattle::import::Format::GltfBinary {
         println!(
             "Auditing a model of {} primitives against a specification derived from itself.",
             parts

@@ -11,12 +11,19 @@ Phase 1 and the first two statistical fixes have landed:
 
 | Item | Status |
 | --- | --- |
-| D3 self-intersection | **done** — BVH + edge/triangle + coplanar SAT, ear-clipped faces; caught a degenerate pole ring in the sphere and a concave fan in the star badge |
+| D1 genus, shells, edge accounting | **done** — `max_genus` in the spec; claims carry genus, shells, boundary and non-manifold edges |
+| D3 self-intersection | **done** — BVH + edge/triangle + coplanar SAT, ear-clipped faces |
+| D4 wall thickness | **done** — inward ray from each triangle centre; `min_wall_thickness_mm` in the spec |
+| D6 generalized winding number | **done** — `winding_number` / `contains`, robust to imperfect orientation |
+| S1 sampled cameras | **done (partly)** — each sampled camera selects the closest reference view |
 | S2 mesh-dependent deformation | **done** — linear-blend skinning by inverse-square distance |
+| S3 exchangeability | documented + a coverage experiment; the calibration set is still the toy set |
+| S4 family-wise control | **done** — δ split three ways across the statistical contracts |
 | Ed25519 signature | **done** — real signature over metadata + claims, verified against the named signer |
+| Spec file | **done** — `spec::Spec`, a JSON contract hashed into the certificate; `audit <mesh> <out> [spec.json]` |
 | Spec hash | **done** — the certificate carries the SHA-256 of the spec + reference silhouettes |
-| S3 exchangeability | documented + a coverage experiment; the calibration set itself is still the toy set |
-| D4 wall thickness, D1 genus/shells, S1 cameras, D6 GWN volume, per-part Merkle | open |
+| Per-part Merkle root | **done (partial)** — `merkle_root` over per-part hashes, printed by the CLI for multi-part models |
+| S3 real preference data, Phase 4 (MCP, Draco/meshopt) | open |
 
 ## Where we are
 

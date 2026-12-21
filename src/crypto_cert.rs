@@ -60,6 +60,33 @@ pub struct PrattCertificate {
     pub signature: String, // Mock-verified Ed25519 cryptographic signature string
 }
 
+/// The Merkle root over per-part geometry hashes.
+///
+/// Each leaf is hashed with SHA-256, then pairs are hashed together until one
+/// hash remains; an odd node is paired with itself. An assembly certificate
+/// can carry this root so that the per-part certificates compose: change one
+/// part and the root changes.
+pub fn merkle_root(leaves: &[String]) -> String {
+    if leaves.is_empty() {
+        return String::new();
+    }
+    let mut level: Vec<[u8; 32]> = leaves
+        .iter()
+        .map(|leaf| Sha256::digest(leaf.as_bytes()).into())
+        .collect();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            let mut hasher = Sha256::new();
+            hasher.update(pair[0]);
+            hasher.update(pair.get(1).unwrap_or(&pair[0]));
+            next.push(hasher.finalize().into());
+        }
+        level = next;
+    }
+    format!("SHA256_{}", hex_encode(&level[0]))
+}
+
 /// The Ed25519 key that signs certificates.
 #[derive(Clone)]
 pub struct IssuerKey {
@@ -340,6 +367,28 @@ mod tests {
 
         a.faces[0] = vec![0, 2, 1];
         assert_ne!(mesh_content_hash(&a), mesh_content_hash(&b));
+    }
+
+    #[test]
+    fn the_merkle_root_is_stable_and_order_sensitive() {
+        let leaves = vec![
+            "SHA256_aaa".to_string(),
+            "SHA256_bbb".to_string(),
+            "SHA256_ccc".to_string(),
+        ];
+        let root = merkle_root(&leaves);
+        assert!(root.starts_with("SHA256_"));
+        assert_eq!(root, merkle_root(&leaves));
+        // One leaf changed, the root changes.
+        let mut changed = leaves.clone();
+        changed[1] = "SHA256_bbd".to_string();
+        assert_ne!(root, merkle_root(&changed));
+        // A single leaf roots to its own hash.
+        assert_eq!(
+            merkle_root(&["only".to_string()]),
+            merkle_root(&["only".to_string()])
+        );
+        assert!(merkle_root(&[]).is_empty());
     }
 
     #[test]

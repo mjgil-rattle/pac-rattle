@@ -75,9 +75,13 @@ pub fn sample_natural_pose(skeleton: &Skeleton) -> Rand<Skeleton> {
             if bone.name.contains("Shoulder") {
                 // ROM is kept inside the strain tolerance the pipeline certifies
                 // (epsilon = 0.08): the worst natural pose must stay well below it.
+                // The bound is arithmetic, not empirical: two shoulders at
+                // 0.35 + 0.25 and a spine at 0.15 + 0.15 give a strain
+                // factor of 1 + 2 * 0.05 * 0.60 + 0.05 * 0.30 = 0.075, which
+                // is under epsilon and well under the L-infinity ceiling.
                 bone.current_rotation = [
-                    rng.sample_range(-0.30, 0.30), // flex
-                    rng.sample_range(-0.20, 0.20), // abd
+                    rng.sample_range(-0.35, 0.35), // flex
+                    rng.sample_range(-0.25, 0.25), // abd
                     rng.sample_range(-0.15, 0.15), // rot
                 ];
             } else if bone.name.contains("Spine") {
@@ -128,12 +132,24 @@ pub fn compute_deformation_strain(mesh: &Mesh, rest_skel: &Skeleton, posed_skel:
 }
 
 /// Verifies character deformability across N random natural poses.
+///
+/// Two guarantees are checked together:
+///
+/// * the PAC average bound — the empirical failure rate over the sampled
+///   poses must not exceed `delta` with high probability, and
+/// * the L-infinity peak bound — no single pose may exceed
+///   `max_peak_strain`, whatever the average says.
+///
+/// The peak bound is the one that matters for adversarial input: an average
+/// over poses can hide a local tearing in a rare pose, and the peak ceiling
+/// refuses it outright.
 pub fn verify_pose_deformability<const N: usize>(
     mesh: &Mesh,
     rest_skel: &Skeleton,
     pose_samples: &Sample<Skeleton, N>,
     epsilon: f64,
     delta: f64,
+    max_peak_strain: f64,
 ) -> Result<f64, String> {
     let mut max_observed_strain = 0.0;
     let mut failures = 0;
@@ -141,6 +157,12 @@ pub fn verify_pose_deformability<const N: usize>(
         let strain = compute_deformation_strain(mesh, rest_skel, pose);
         if strain > max_observed_strain {
             max_observed_strain = strain;
+        }
+        if strain > max_peak_strain {
+            return Err(format!(
+                "Deformation peak failure (L-infinity violation): strain reached {:.4}, exceeding the hard ceiling of {:.4}",
+                strain, max_peak_strain
+            ));
         }
         if strain > epsilon {
             failures += 1;
@@ -188,8 +210,8 @@ mod tests {
             let posed = sampler.sample(&mut rng);
             for bone in &posed.bones {
                 if bone.name.contains("Shoulder") {
-                    assert!(bone.current_rotation[0].abs() <= 0.30);
-                    assert!(bone.current_rotation[1].abs() <= 0.20);
+                    assert!(bone.current_rotation[0].abs() <= 0.35);
+                    assert!(bone.current_rotation[1].abs() <= 0.25);
                     assert!(bone.current_rotation[2].abs() <= 0.15);
                 }
             }
@@ -226,7 +248,8 @@ mod tests {
         };
         let rest_skel = rest();
         let poses = Sample::<Skeleton, 2>::new(vec![rest_skel.clone(), rest_skel.clone()]);
-        let max_strain = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05).unwrap();
+        let max_strain =
+            verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05, 0.12).unwrap();
         assert_eq!(max_strain, 0.0);
     }
 
@@ -246,11 +269,46 @@ mod tests {
         poses.push(broken.clone());
         poses.push(broken);
         let poses = Sample::<Skeleton, 20>::new(poses);
-        let result = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05);
+        // The peak ceiling is lifted so that this test exercises the
+        // average-case bound rather than the L-infinity bound.
+        let result = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05, 1.0);
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
             .contains("Deformation verification failed"));
+    }
+
+    #[test]
+    fn deformability_rejects_a_single_peak_strain_above_the_ceiling() {
+        // The L-infinity bound refuses a rare tearing pose outright, even
+        // though the average over the sampled poses is fine.
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let rest_skel = rest();
+        let mut broken = rest_skel.clone();
+        broken.bones[3].current_rotation = [1.5, 1.5, 0.0];
+        broken.bones[4].current_rotation = [1.5, 1.5, 0.0];
+
+        // One broken pose out of twenty: the failure rate is exactly delta, so
+        // the average-case bound alone accepts it.
+        let mut poses = vec![rest_skel.clone(); 19];
+        poses.push(broken.clone());
+        let poses = Sample::<Skeleton, 20>::new(poses);
+        assert!(verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05, 1.0).is_ok());
+
+        // The same sample with the peak ceiling in place is refused.
+        let mut poses = vec![rest_skel.clone(); 19];
+        poses.push(broken);
+        let poses = Sample::<Skeleton, 20>::new(poses);
+        let error =
+            verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05, 0.12).unwrap_err();
+        assert!(
+            error.contains("L-infinity violation"),
+            "unexpected error: {}",
+            error
+        );
     }
 
     #[test]
@@ -267,6 +325,8 @@ mod tests {
         let mut poses = vec![rest_skel.clone(); 19];
         poses.push(broken);
         let poses = Sample::<Skeleton, 20>::new(poses);
-        assert!(verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05).is_ok());
+        // The peak ceiling is lifted so that this test exercises the
+        // average-case bound: one failure out of twenty is exactly delta.
+        assert!(verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05, 1.0).is_ok());
     }
 }

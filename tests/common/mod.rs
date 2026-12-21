@@ -13,12 +13,23 @@ use pac_rattle::orchestrator::PacRattlePipeline;
 use pac_rattle::projection::{CameraView, Silhouette};
 use pac_rattle::rigging::Skeleton;
 
+/// Outer half-width and depth of the box fixtures.
+pub const A: f64 = 250.0;
+/// Outer height of the box fixtures.
+pub const H: f64 = 500.0;
+/// Half-width of the internal cavity.
+pub const CAVITY: f64 = 150.0;
+/// Thickness of the cavity floor.
+pub const FLOOR: f64 = 80.0;
+
 /// The default humanoid measurement spec: 1800 x 500 x 300mm within tolerance.
 pub fn default_spec() -> MeasurementSpec {
     MeasurementSpec {
         height_mm: Interval::new(1780.0, 1820.0),
         width_mm: Interval::new(480.0, 520.0),
         depth_mm: Interval::new(280.0, 320.0),
+        // The reference humanoid fills about 0.47 of its bounding box.
+        min_volumetric_ratio: 0.40,
     }
 }
 
@@ -106,14 +117,93 @@ fn ringed_mesh(height: f64, width: f64, depth: f64) -> Mesh {
     }
     let faces = vec![
         vec![0, 1, 2, 3],
+        vec![4, 5, 1, 0],
+        vec![5, 6, 2, 1],
+        vec![6, 7, 3, 2],
+        vec![7, 4, 0, 3],
+        vec![8, 9, 5, 4],
+        vec![9, 10, 6, 5],
+        vec![10, 11, 7, 6],
+        vec![11, 8, 4, 7],
+        vec![11, 10, 9, 8],
+    ];
+    Mesh { vertices, faces }
+}
+
+/// A closed box spanning x,z in [-A, A] and y in [0, H].
+///
+/// This is the solid counterpart of [`hollow_open_cube`]: the same outer
+/// envelope, but with no cavity.
+pub fn solid_box() -> Mesh {
+    let vertices = vec![
+        Point3D::new(-A, 0.0, -A),
+        Point3D::new(A, 0.0, -A),
+        Point3D::new(A, 0.0, A),
+        Point3D::new(-A, 0.0, A),
+        Point3D::new(-A, H, -A),
+        Point3D::new(A, H, -A),
+        Point3D::new(A, H, A),
+        Point3D::new(-A, H, A),
+    ];
+    let faces = vec![
+        vec![0, 3, 2, 1],
         vec![0, 1, 5, 4],
         vec![1, 2, 6, 5],
         vec![2, 3, 7, 6],
         vec![3, 0, 4, 7],
-        vec![4, 5, 9, 8],
-        vec![5, 6, 10, 9],
-        vec![6, 7, 11, 10],
-        vec![7, 4, 8, 11],
+        vec![4, 5, 6, 7],
+    ];
+    Mesh { vertices, faces }
+}
+
+/// A closed box with an internal cavity that opens at the top.
+///
+/// The boundary is a single closed surface: five outer faces, a top annulus,
+/// four cavity walls and a cavity floor. It is genus-0 and watertight, so
+/// every topological contract accepts it, yet it is hollow: it encloses less
+/// material than its bounding box can hold.
+pub fn hollow_open_cube() -> Mesh {
+    let c = CAVITY;
+    let vertices = vec![
+        // outer bottom
+        Point3D::new(-A, 0.0, -A),
+        Point3D::new(A, 0.0, -A),
+        Point3D::new(A, 0.0, A),
+        Point3D::new(-A, 0.0, A),
+        // outer top
+        Point3D::new(-A, H, -A),
+        Point3D::new(A, H, -A),
+        Point3D::new(A, H, A),
+        Point3D::new(-A, H, A),
+        // cavity floor
+        Point3D::new(-c, FLOOR, -c),
+        Point3D::new(c, FLOOR, -c),
+        Point3D::new(c, FLOOR, c),
+        Point3D::new(-c, FLOOR, c),
+        // cavity opening at the top
+        Point3D::new(-c, H, -c),
+        Point3D::new(c, H, -c),
+        Point3D::new(c, H, c),
+        Point3D::new(-c, H, c),
+    ];
+    let faces = vec![
+        // outer bottom and sides
+        vec![0, 3, 2, 1],
+        vec![0, 1, 5, 4],
+        vec![1, 2, 6, 5],
+        vec![2, 3, 7, 6],
+        vec![3, 0, 4, 7],
+        // top annulus from the outer square to the cavity opening
+        vec![4, 5, 13, 12],
+        vec![5, 6, 14, 13],
+        vec![6, 7, 15, 14],
+        vec![7, 4, 12, 15],
+        // cavity walls
+        vec![12, 13, 9, 8],
+        vec![13, 14, 10, 9],
+        vec![14, 15, 11, 10],
+        vec![15, 12, 8, 11],
+        // cavity floor
         vec![8, 9, 10, 11],
     ];
     Mesh { vertices, faces }

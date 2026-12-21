@@ -31,6 +31,9 @@ impl PacRattlePipeline {
     ) -> Result<PrattCertificate, Box<dyn Error>> {
         println!("=== Starting PAC Rattle Verification: {} ===", asset_name);
         let mut rng = VerifiedRng::new(42);
+        // The L-infinity ceiling on peak strain: a hard safety limit that no
+        // single pose may cross, whatever the average over poses says.
+        let peak_strain_ceiling = epsilon * 1.5;
         // ----------------------------------------------------
         // Step 0: Malformed Input Guard
         // ----------------------------------------------------
@@ -50,7 +53,7 @@ impl PacRattlePipeline {
         // ----------------------------------------------------
         let (chi, v, e, f) = mesh.euler_characteristic();
         println!(
-            "[1/6] Topology audit: V={}, E={}, F={}, chi={}",
+            "[1/7] Topology audit: V={}, E={}, F={}, chi={}",
             v, e, f, chi
         );
         if chi != 2 {
@@ -60,13 +63,11 @@ impl PacRattlePipeline {
             )
             .into());
         }
-        let is_manifold = mesh.is_watertight_manifold();
-        println!("[2/6] Manifold audit: watertight={}", is_manifold);
-        if !is_manifold {
-            return Err("Non-manifold geometry or open boundary holes detected".into());
-        }
+        println!("[2/7] Manifold and flap audit...");
+        mesh.verify_manifold_and_no_flaps()?;
+        let is_manifold = true;
         // ----------------------------------------------------
-        // Step 2: Deterministic Measurement Verification
+        // Step 3: Deterministic Measurement Verification
         // ----------------------------------------------------
         self.spec.verify_mesh_dimensions(mesh)?;
         let (min_pt, max_pt) = mesh.bounding_box();
@@ -74,9 +75,20 @@ impl PacRattlePipeline {
         let width = max_pt.x - min_pt.x;
         let depth = max_pt.z - min_pt.z;
         println!(
-            "[3/6] Measurement audit PASSED: height={:.1}mm, width={:.1}mm, depth={:.1}mm",
+            "[3/7] Measurement audit PASSED: height={:.1}mm, width={:.1}mm, depth={:.1}mm",
             height, width, depth
         );
+        // ----------------------------------------------------
+        // Step 4: The Seventh Deterministic Contract - Volumetric Integrity
+        // ----------------------------------------------------
+        let volumetric_ratio = mesh.enclosed_volume_ratio();
+        println!(
+            "[4/7] Volumetric integrity: enclosed={:.1} mm^3, fills {:.3} of the bounding box (minimum {:.3})",
+            mesh.compute_signed_volume(),
+            volumetric_ratio,
+            self.spec.min_volumetric_ratio
+        );
+        self.spec.verify_volumetric_integrity(mesh)?;
         // ----------------------------------------------------
         // Step 3: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
         // ----------------------------------------------------
@@ -93,7 +105,7 @@ impl PacRattlePipeline {
             delta,
         )?;
         println!(
-            "[4/6] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
+            "[5/7] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
             mean_proj_err, epsilon, delta
         );
         // ----------------------------------------------------
@@ -105,11 +117,17 @@ impl PacRattlePipeline {
             pose_list.push(pose_sampler.sample(&mut rng));
         }
         let pose_samples = Sample::<Skeleton, P>::new(pose_list);
-        let max_strain =
-            verify_pose_deformability(mesh, &self.rest_skeleton, &pose_samples, epsilon, delta)?;
+        let max_strain = verify_pose_deformability(
+            mesh,
+            &self.rest_skeleton,
+            &pose_samples,
+            epsilon,
+            delta,
+            peak_strain_ceiling,
+        )?;
         println!(
-            "[5/6] Pose deformability audit PASSED: max strain={:.4} across P={} poses",
-            max_strain, P
+            "[6/7] Pose deformability audit PASSED: max strain={:.4} (peak ceiling {:.4}) across P={} poses",
+            max_strain, peak_strain_ceiling, P
         );
         // ----------------------------------------------------
         // Step 5: Visual Appeal, Bradley-Terry, and Conformal Evaluation
@@ -128,7 +146,7 @@ impl PacRattlePipeline {
         let (win_prob, margin) =
             BradleyTerrySolver::evaluate_pairwise_preference(bt_wins_a, bt_wins_b, delta)?;
         println!(
-            "[6/6] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2}",
+            "[7/7] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2}",
             lower_bound, win_prob, margin
         );
         // ----------------------------------------------------
@@ -146,6 +164,8 @@ impl PacRattlePipeline {
             bradley_terry_win_prob: win_prob,
             epsilon,
             delta,
+            volumetric_ratio,
+            peak_strain_ceiling,
         };
         let mesh_hash = format!("SHA256_{:x}", v + e + f);
         let cert = PrattCertificate::generate(asset_name, &mesh_hash, claims);
@@ -164,6 +184,7 @@ mod tests {
             height_mm: crate::core_stats::Interval::new(1780.0, 1820.0),
             width_mm: crate::core_stats::Interval::new(480.0, 520.0),
             depth_mm: crate::core_stats::Interval::new(280.0, 320.0),
+            min_volumetric_ratio: 0.40,
         }
     }
 
@@ -206,15 +227,15 @@ mod tests {
         }
         let faces = vec![
             vec![0, 1, 2, 3],
-            vec![0, 1, 5, 4],
-            vec![1, 2, 6, 5],
-            vec![2, 3, 7, 6],
-            vec![3, 0, 4, 7],
-            vec![4, 5, 9, 8],
-            vec![5, 6, 10, 9],
-            vec![6, 7, 11, 10],
-            vec![7, 4, 8, 11],
-            vec![8, 9, 10, 11],
+            vec![4, 5, 1, 0],
+            vec![5, 6, 2, 1],
+            vec![6, 7, 3, 2],
+            vec![7, 4, 0, 3],
+            vec![8, 9, 5, 4],
+            vec![9, 10, 6, 5],
+            vec![10, 11, 7, 6],
+            vec![11, 8, 4, 7],
+            vec![11, 10, 9, 8],
         ];
         Mesh { vertices, faces }
     }
@@ -246,7 +267,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("Non-manifold geometry or open boundary holes detected"),
+            error.contains("Non-manifold edge"),
             "unexpected rejection reason: {}",
             error
         );

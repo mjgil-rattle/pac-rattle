@@ -49,17 +49,17 @@ fn create_mock_humanoid_mesh(height: f64, width: f64, depth: f64) -> Mesh {
         // Base cap
         vec![0, 1, 2, 3],
         // Base to chest band
-        vec![0, 1, 5, 4],
-        vec![1, 2, 6, 5],
-        vec![2, 3, 7, 6],
-        vec![3, 0, 4, 7],
+        vec![4, 5, 1, 0],
+        vec![5, 6, 2, 1],
+        vec![6, 7, 3, 2],
+        vec![7, 4, 0, 3],
         // Chest to head band
-        vec![4, 5, 9, 8],
-        vec![5, 6, 10, 9],
-        vec![6, 7, 11, 10],
-        vec![7, 4, 8, 11],
+        vec![8, 9, 5, 4],
+        vec![9, 10, 6, 5],
+        vec![10, 11, 7, 6],
+        vec![11, 8, 4, 7],
         // Head cap
-        vec![8, 9, 10, 11],
+        vec![11, 10, 9, 8],
     ];
     Mesh { vertices, faces }
 }
@@ -83,6 +83,9 @@ fn build_pipeline() -> PacRattlePipeline {
         height_mm: Interval::new(1780.0, 1820.0),
         width_mm: Interval::new(480.0, 520.0),
         depth_mm: Interval::new(280.0, 320.0),
+        // The reference humanoid is a tapered figure: it fills about 0.47 of
+        // its bounding box, so the floor sits below that.
+        min_volumetric_ratio: 0.40,
     };
     // 2. Setup Reference Silhouettes (front view outline of the ideal reference geometry)
     let ref_cam = CameraView::front();
@@ -217,6 +220,7 @@ mod tests {
             height_mm: Interval::new(1780.0, 1820.0),
             width_mm: Interval::new(480.0, 520.0),
             depth_mm: Interval::new(280.0, 320.0),
+            min_volumetric_ratio: 0.40,
         };
         assert!(spec.verify_mesh_dimensions(&mesh).is_ok());
         let (min_pt, max_pt) = mesh.bounding_box();
@@ -231,7 +235,7 @@ mod tests {
             pipeline.verify_asset::<8, 4>("Broken_Asset_Draft", &mesh, 0.08, 0.05, 0.10, 150, 450);
         let err = result.unwrap_err().to_string();
         assert!(
-            err.contains("Non-manifold geometry or open boundary holes detected"),
+            err.contains("Non-manifold edge"),
             "unexpected rejection reason: {}",
             err
         );

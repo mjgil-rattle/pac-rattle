@@ -58,6 +58,8 @@ fn build_reference_pipeline() -> PacRattlePipeline {
         height_mm: Interval::new(1780.0, 1820.0),
         width_mm: Interval::new(480.0, 520.0),
         depth_mm: Interval::new(280.0, 320.0),
+        // The reference humanoid fills about 0.47 of its bounding box.
+        min_volumetric_ratio: 0.40,
     };
 
     let ref_cam = CameraView::front();
@@ -113,17 +115,17 @@ fn build_sample_mesh() -> Mesh {
         // Base cap
         vec![0, 1, 2, 3],
         // Base to chest band
-        vec![0, 1, 5, 4],
-        vec![1, 2, 6, 5],
-        vec![2, 3, 7, 6],
-        vec![3, 0, 4, 7],
+        vec![4, 5, 1, 0],
+        vec![5, 6, 2, 1],
+        vec![6, 7, 3, 2],
+        vec![7, 4, 0, 3],
         // Chest to head band
-        vec![4, 5, 9, 8],
-        vec![5, 6, 10, 9],
-        vec![6, 7, 11, 10],
-        vec![7, 4, 8, 11],
+        vec![8, 9, 5, 4],
+        vec![9, 10, 6, 5],
+        vec![10, 11, 7, 6],
+        vec![11, 8, 4, 7],
         // Head cap
-        vec![8, 9, 10, 11],
+        vec![11, 10, 9, 8],
     ];
 
     Mesh { vertices, faces }
@@ -238,6 +240,14 @@ fn run_inspect(path_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         "  Bradley-Terry Win Prob:      {:.2} (delta confidence: {:.2})",
         cert.claims.bradley_terry_win_prob, cert.claims.delta
     );
+    println!(
+        "  Volumetric Fill Ratio:       {:.3} (enclosed volume / bounding box)",
+        cert.claims.volumetric_ratio
+    );
+    println!(
+        "  Peak Strain Ceiling:         {:.4} (L-infinity bound on any single pose)",
+        cert.claims.peak_strain_ceiling
+    );
     println!("=========================================================");
     Ok(())
 }
@@ -309,6 +319,32 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
         println!(
             "{}[PASS] Articulation and deformation strain within bounds ({:.4} <= {:.4}){}",
             GREEN, cert.claims.max_deformation_strain, cert.claims.epsilon, RESET
+        );
+    }
+
+    if cert.claims.volumetric_ratio < 0.40 {
+        println!(
+            "{}[FAIL] Volumetric fill ratio {:.3} is below the certified floor of 0.40{}",
+            RED, cert.claims.volumetric_ratio, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Volumetric integrity holds (fill ratio {:.3} >= 0.40){}",
+            GREEN, cert.claims.volumetric_ratio, RESET
+        );
+    }
+
+    if cert.claims.max_deformation_strain > cert.claims.peak_strain_ceiling {
+        println!(
+            "{}[FAIL] Peak strain {:.4} exceeds the certified ceiling {:.4}{}",
+            RED, cert.claims.max_deformation_strain, cert.claims.peak_strain_ceiling, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Peak strain {:.4} within the certified ceiling {:.4}{}",
+            GREEN, cert.claims.max_deformation_strain, cert.claims.peak_strain_ceiling, RESET
         );
     }
 

@@ -366,16 +366,28 @@ fn pose_deformability_accepts_a_rate_at_or_below_delta_and_rejects_one_above() {
     let mut poses = vec![rest.clone(); 19];
     poses.push(broken.clone());
     let at_delta = Sample::<Skeleton, 20>::new(poses);
-    assert!(verify_pose_deformability(&mesh, &rest, &at_delta, 0.08, 0.05).is_ok());
+    // The peak ceiling is lifted so that this test exercises the average-case
+    // bound: one failure out of twenty is exactly delta.
+    assert!(verify_pose_deformability(&mesh, &rest, &at_delta, 0.08, 0.05, 1.0).is_ok());
 
     let mut poses = vec![rest.clone(); 17];
     poses.push(broken.clone());
     poses.push(broken.clone());
     poses.push(broken);
     let above_delta = Sample::<Skeleton, 20>::new(poses);
-    let error = verify_pose_deformability(&mesh, &rest, &above_delta, 0.08, 0.05).unwrap_err();
+    let error = verify_pose_deformability(&mesh, &rest, &above_delta, 0.08, 0.05, 1.0).unwrap_err();
     assert!(
         error.contains("Deformation verification failed"),
+        "unexpected error: {}",
+        error
+    );
+
+    // The same poses are refused by the L-infinity peak bound, which does not
+    // care how rare the tearing pose is.
+    let error =
+        verify_pose_deformability(&mesh, &rest, &above_delta, 0.08, 0.05, 0.12).unwrap_err();
+    assert!(
+        error.contains("L-infinity violation"),
         "unexpected error: {}",
         error
     );

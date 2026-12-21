@@ -35,20 +35,24 @@ uses a measurement spec and a reference silhouette derived from the mesh
 itself, so the verdict isolates the *topological* contract and a rejection is
 never a size mismatch.
 
-| Structure | V | E | F | chi | Manifold | PAC Rattle verdict |
-| --- | --- | --- | --- | --- | --- | --- |
-| `solid_cube` | 8 | 12 | 6 | 2 | yes | **CERTIFIED** |
-| `hollow_open_cube` | 16 | 28 | 14 | 2 | yes | **CERTIFIED** |
-| `uv_sphere` | 114 | 240 | 128 | 2 | yes | **CERTIFIED** |
-| `torus` | 512 | 1024 | 512 | 0 | yes | rejected: topology |
-| `trefoil_tube` | 2160 | 4320 | 2160 | 0 | yes | rejected: topology |
-| `helix_spring` | 2160 | 4320 | 2160 | 0 | yes | rejected: topology |
-| `klein_bottle` | 512 | 1024 | 512 | 0 | yes | rejected: topology |
-| `mobius_strip` | 256 | 480 | 224 | 0 | no | rejected: topology |
-| `non_manifold_edge` | 10 | 15 | 7 | 2 | no | rejected: manifold |
-| `open_box` | 8 | 12 | 5 | 1 | no | rejected: topology |
-| `truss` | 32 | 48 | 24 | 8 | yes | rejected: topology |
-| `dangling_index` | 8 | 14 | 6 | 0 | no | rejected: malformed |
+| Structure | V | E | F | chi | Manifold | Fill | PAC Rattle verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `reference_humanoid` | 12 | 20 | 10 | 2 | yes | 0.470 | **CERTIFIED** |
+| `solid_cube` | 8 | 12 | 6 | 2 | yes | 1.000 | **CERTIFIED** |
+| `hollow_open_cube` | 16 | 28 | 14 | 2 | yes | 0.698 | **CERTIFIED** |
+| `uv_sphere` | 114 | 240 | 128 | 2 | yes | 0.491 | **CERTIFIED** |
+| `torus` | 512 | 1024 | 512 | 0 | yes | 0.488 | rejected: topology |
+| `trefoil_tube` | 2160 | 4320 | 2160 | 0 | yes | 0.134 | rejected: topology |
+| `helix_spring` | 2160 | 4320 | 2160 | 0 | yes | 0.099 | rejected: topology |
+| `klein_bottle` | 512 | 1024 | 512 | 0 | yes | 0.267 | rejected: topology |
+| `mobius_strip` | 256 | 480 | 224 | 0 | no | 0.236 | rejected: topology |
+| `non_manifold_edge` | 10 | 15 | 7 | 2 | no | 0.778 | rejected: manifold |
+| `open_box` | 8 | 12 | 5 | 1 | no | 0.667 | rejected: topology |
+| `truss` | 32 | 48 | 24 | 8 | yes | 0.327 | rejected: topology |
+| `dangling_index` | 8 | 14 | 6 | 0 | no | — | rejected: malformed |
+
+The fill column is the seventh contract's measurement: the enclosed volume of
+the mesh over the volume of its bounding box.
 
 Three distinct failure modes show up, and they are worth keeping apart:
 
@@ -91,27 +95,62 @@ same depth to the last bit. A 2D field has no input that separates them, so no
 choice of `d`, no palette, and no amount of proof effort recovers the
 difference. The difference only appears once a view line enters the opening.
 
-And here is the part that cuts the other way: **PAC Rattle certifies both of
-them.** They are genus-0, watertight, and within tolerance, so both pass every
-deterministic contract. The two systems fail on the same pair, for different
-reasons:
+And here is the part that cuts the other way: **the topology contracts accept
+both of them.** They are genus-0, watertight, and within tolerance, so both
+pass every topological and dimensional contract. The two systems fail on the
+same pair, for different reasons:
 
 | | Solid block | Hollow block |
 | --- | --- | --- |
 | Rattle (2D field) | representable | **not representable** — same image |
-| PAC Rattle (3D contracts) | certified | **certified** — same topology |
+| PAC Rattle (topology) | certified | **certified** — same topology |
 
-A statistic that does separate them is the solidity ratio — enclosed volume
-over bounding-box volume:
+The statistic that separates them is the solidity ratio — enclosed volume over
+bounding-box volume:
 
 ```
   solid_cube           enclosed    125000000.0 mm^3   bbox    125000000.0 mm^3   solidity 1.000
   hollow_open_cube     enclosed     87200000.0 mm^3   bbox    125000000.0 mm^3   solidity 0.698
 ```
 
-That is a candidate seventh deterministic contract for PAC Rattle. It is not
-added here, because it changes what a certificate means, and that is a design
-decision rather than a bug fix.
+## The seventh contract, and what it costs to calibrate
+
+The seventh deterministic contract measures that ratio and compares it with a
+floor carried in the asset specification, `MeasurementSpec::min_volumetric_ratio`.
+Under a box-class floor of 0.95 the hollow block is refused and the solid block
+is issued a certificate.
+
+The floor has to be **calibrated per asset class**, and the gallery shows why
+with hard numbers:
+
+| Structure | Fill | Legitimate? |
+| --- | --- | --- |
+| `solid_cube` | 1.000 | yes — a box fills its box |
+| `non_manifold_edge` | 0.778 | no, but rejected earlier |
+| `hollow_open_cube` | 0.698 | **no** — the cheat |
+| `open_box` | 0.667 | no, but rejected earlier |
+| `uv_sphere` | 0.491 | yes — a sphere fills π/6 of its box |
+| `torus` | 0.488 | no, but rejected earlier |
+| `reference_humanoid` | 0.470 | yes — a tapered figure |
+| `truss` | 0.327 | no, but rejected earlier |
+| `klein_bottle` | 0.267 | no, but rejected earlier |
+| `mobius_strip` | 0.236 | no, but rejected earlier |
+| `trefoil_tube` | 0.134 | no, but rejected earlier |
+| `helix_spring` | 0.099 | no, but rejected earlier |
+
+**The hollow block fills more of its box than the legitimate tapered figure or
+the legitimate sphere.** No global threshold can separate a hollow cheat from a
+legitimate shape: a floor above 0.698 rejects every legitimate non-box shape,
+and a floor below it accepts the cheat. That is why the floor belongs to the
+*asset specification* — the thing that says what shape this asset is supposed
+to be — rather than to the library.
+
+The reference humanoid is certified under a floor of 0.40, which its measured
+0.470 clears. The hollow block is refused under a box-class floor of 0.95.
+
+This is the honest limit of the contract: it catches a hollow cheat *against a
+specification that states the expected shape*. It does not, and cannot, decide
+that a given shape is the right one.
 
 ## Where each Rattle era breaks
 
@@ -152,19 +191,24 @@ while the *content* is confined to what a 2D field can hold.
 ## The bobbing case
 
 A structure that moves is a separate axis. The pipeline's deformation audit
-bounds how far a body may articulate:
+now carries two bounds:
 
 ```
-  natural poses, max strain      : 0.0455  (epsilon 0.08)
+  natural poses, max strain      : 0.0513  (epsilon 0.08)
   a hard bob, strain              : 0.3000
-  deformation audit               : rejected, empirical failure rate=0.15 exceeds delta=0.05
+  deformation audit               : rejected, Deformation peak failure (L-infinity violation):
+                                    strain reached 0.3000, exceeding the hard ceiling of 0.1200
+  without the peak ceiling         : rejected, empirical failure rate=0.15 exceeds delta=0.05
 ```
 
-Two things are worth noting. The contract bounds the failure *rate* over
-sampled poses, not the peak strain: a single hard pose out of twenty sits
-exactly at `delta` and is accepted, while three out of twenty are rejected.
-And a Rattle era cannot pose the question at all — its state is a field, not
-a body with joints, so `morph_sdf` interpolates a *picture* rather than a
+The **L-infinity peak bound** refuses a single pose that exceeds the ceiling,
+however rare it is. The **PAC average bound** refuses a failure *rate* over the
+sampled poses. The average alone is the weaker of the two: a single hard pose
+out of twenty sits exactly at `delta` and would be accepted, which is precisely
+the hole that lets a rare tearing pose through.
+
+And a Rattle era cannot pose the question at all — its state is a field, not a
+body with joints, so `morph_sdf` interpolates a *picture* rather than a
 *movement*. A bobbing 3D structure is outside the model in a way that a static
 2D one is not.
 

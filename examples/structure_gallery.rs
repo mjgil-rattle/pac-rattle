@@ -48,10 +48,10 @@ fn main() {
 
     println!("\n=== PAC Rattle structure gallery ===\n");
     println!(
-        "{:<22} {:>4} {:>4} {:>4} {:>4} {:>9}  {:<22} shape",
-        "structure", "V", "E", "F", "chi", "manifold", "verdict"
+        "{:<22} {:>4} {:>4} {:>4} {:>4} {:>9} {:>7}  {:<22} shape",
+        "structure", "V", "E", "F", "chi", "manifold", "fill", "verdict"
     );
-    println!("{}", "-".repeat(118));
+    println!("{}", "-".repeat(126));
 
     let output_dir = Path::new("target/structure-gallery");
     let _ = fs::create_dir_all(output_dir);
@@ -62,13 +62,14 @@ fn main() {
         let verdict = audit(&structure.mesh);
 
         println!(
-            "{:<22} {:>4} {:>4} {:>4} {:>4} {:>9}  {:<22} {}",
+            "{:<22} {:>4} {:>4} {:>4} {:>4} {:>9} {:>7.3}  {:<22} {}",
             structure.name,
             v,
             e,
             f,
             chi,
             if manifold { "yes" } else { "no" },
+            structure.mesh.enclosed_volume_ratio(),
             verdict,
             structure.note
         );
@@ -99,6 +100,10 @@ fn audit(mesh: &Mesh) -> String {
         height_mm: Interval::new(max.y - min.y - pad, max.y - min.y + pad),
         width_mm: Interval::new(max.x - min.x - pad, max.x - min.x + pad),
         depth_mm: Interval::new(max.z - min.z - pad, max.z - min.z + pad),
+        // The gallery reports the fill ratio rather than gating on it: the
+        // threshold belongs to a per-asset calibration, and the gallery covers
+        // shapes with legitimate fill ratios from 0.10 to 1.00.
+        min_volumetric_ratio: 0.0,
     };
 
     // The reference silhouette is the mesh's own front projection, so the
@@ -144,6 +149,11 @@ fn audit(mesh: &Mesh) -> String {
 
 fn gallery() -> Vec<Structure> {
     vec![
+        Structure {
+            name: "reference_humanoid",
+            note: "the asset the pipeline certifies",
+            mesh: reference_humanoid(),
+        },
         Structure {
             name: "solid_cube",
             note: "genus-0 closed box",
@@ -205,6 +215,36 @@ fn gallery() -> Vec<Structure> {
             mesh: dangling_index(),
         },
     ]
+}
+
+/// The reference humanoid: three quad rings closed by a base cap and a head cap.
+fn reference_humanoid() -> Mesh {
+    let rings = [(0.0, 0.5, 0.5), (1350.0, 0.25, 0.25), (1800.0, 0.1, 0.1)];
+    let mut vertices = Vec::with_capacity(12);
+    for (y, wf, df) in rings.iter() {
+        for corner in 0..4 {
+            let sx = if corner == 0 || corner == 3 {
+                -1.0
+            } else {
+                1.0
+            };
+            let sz = if corner < 2 { -1.0 } else { 1.0 };
+            vertices.push(Point3D::new(sx * 500.0 * wf, *y, sz * 300.0 * df));
+        }
+    }
+    let faces = vec![
+        vec![0, 1, 2, 3],
+        vec![4, 5, 1, 0],
+        vec![5, 6, 2, 1],
+        vec![6, 7, 3, 2],
+        vec![7, 4, 0, 3],
+        vec![8, 9, 5, 4],
+        vec![9, 10, 6, 5],
+        vec![10, 11, 7, 6],
+        vec![11, 8, 4, 7],
+        vec![11, 10, 9, 8],
+    ];
+    Mesh { vertices, faces }
 }
 
 /// A closed box spanning x,z in [-A, A] and y in [0, H].
@@ -794,13 +834,22 @@ fn bobbing_experiment() {
         poses.push(hard);
         poses
     });
-    match verify_pose_deformability(&mesh, &rest, &poses, 0.08, 0.05) {
+    match verify_pose_deformability(&mesh, &rest, &poses, 0.08, 0.05, 0.12) {
         Ok(strain) => println!("  deformation audit                : accepted, strain {strain:.4}"),
         Err(error) => println!("  deformation audit                : rejected, {error}"),
     }
 
+    // The same poses with the peak ceiling lifted: now the average-case bound
+    // is what refuses them.
+    match verify_pose_deformability(&mesh, &rest, &poses, 0.08, 0.05, 1.0) {
+        Ok(strain) => {
+            println!("  without the peak ceiling          : accepted, strain {strain:.4}")
+        }
+        Err(error) => println!("  without the peak ceiling          : rejected, {error}"),
+    }
+
     println!(
-        "\n  The natural pose stays inside the tolerance; a bob that happens on a\n  third of the poses does not. The contract bounds the failure *rate* over\n  poses, not the peak strain. A Rattle era cannot pose the question at all:\n  its state is a 2D field rather than a body with joints, so morph_sdf\n  interpolates a picture rather than a movement."
+        "\n  The natural pose stays inside the tolerance; a hard bob does not. Two bounds catch it: the L-infinity ceiling refuses the peak outright, whatever the average says, and the average-case bound refuses the rate. A Rattle era cannot pose the question at all: its state is a 2D field rather than a body with joints, so morph_sdf interpolates a picture rather than a movement."
     );
 }
 
@@ -850,9 +899,7 @@ fn render_experiment() {
         );
     }
     println!(
-        "\n  The solidity ratio separates the two structures, but no PAC Rattle\n\
-         contract currently checks it: both meshes are genus-0, watertight and\n\
-         within tolerance, so both are certified."
+        "\n  The seventh deterministic contract checks exactly this ratio, so the hollow block is rejected by a specification that demands a minimum fill. The threshold belongs to the asset specification, not to the library: the hollow block fills 0.698 of its box while a legitimate tapered figure fills 0.470, so no single global floor separates a cheat from a legitimate shape."
     );
 }
 
@@ -862,6 +909,7 @@ mod tests {
 
     /// The topology every gallery structure is expected to have.
     const EXPECTED: &[(&str, i32, bool)] = &[
+        ("reference_humanoid", 2, true),
         ("solid_cube", 2, true),
         ("hollow_open_cube", 2, true),
         ("uv_sphere", 2, true),

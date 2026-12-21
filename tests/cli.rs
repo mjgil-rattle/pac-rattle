@@ -42,6 +42,8 @@ fn healthy_claims() -> VerificationClaims {
         bradley_terry_win_prob: 0.70,
         epsilon: 0.08,
         delta: 0.05,
+        volumetric_ratio: 0.47,
+        peak_strain_ceiling: 0.12,
     }
 }
 

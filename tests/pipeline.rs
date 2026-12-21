@@ -7,10 +7,12 @@
 mod common;
 
 use common::{
-    cube_mesh, default_spec, humanoid_mesh, noisy_humanoid_mesh, open_triangle, reference_pipeline,
-    two_disjoint_boxes,
+    cube_mesh, default_spec, hollow_open_cube, humanoid_mesh, noisy_humanoid_mesh, open_triangle,
+    reference_pipeline, solid_box, two_disjoint_boxes,
 };
+use pac_rattle::core_stats::Interval;
 use pac_rattle::crypto_cert::PrattCertificate;
+use pac_rattle::geom_mesh::{MeasurementSpec, Point3D};
 
 /// The audit parameters the reference pipeline is certified under.
 const EPSILON: f64 = 0.08;
@@ -45,7 +47,7 @@ fn a_compliant_asset_is_certified_with_the_expected_claims() {
 fn the_certificate_records_the_evaluator_and_the_asset_name() {
     let certificate = certify(&humanoid_mesh()).unwrap();
     assert_eq!(certificate.metadata.asset_name, "Paladin_Hero_01");
-    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V2.0");
+    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V3.0");
     assert!(certificate.metadata.hash_sha256.starts_with("SHA256_"));
     assert!(certificate.metadata.timestamp > 0);
 }
@@ -64,7 +66,7 @@ fn a_genus_one_asset_is_rejected_on_its_topology() {
 fn an_open_surface_is_rejected_as_non_manifold() {
     let error = certify(&open_triangle()).unwrap_err();
     assert!(
-        error.contains("Non-manifold geometry or open boundary holes detected"),
+        error.contains("Non-manifold edge"),
         "unexpected rejection reason: {}",
         error
     );
@@ -217,6 +219,122 @@ fn tampering_with_any_claim_breaks_the_signature() {
 
     // The original is untouched by the tampering above.
     assert!(certificate.verify_signature());
+}
+
+/// A UV sphere, for the shape comparison.
+fn uv_sphere(meridians: usize, bands: usize) -> pac_rattle::geom_mesh::Mesh {
+    use pac_rattle::geom_mesh::Mesh;
+    let radius = 250.0f64;
+    let mut vertices = Vec::with_capacity(meridians * (bands - 1) + 2);
+    for band in 1..bands {
+        let phi = std::f64::consts::PI * band as f64 / bands as f64;
+        let (sin_phi, cos_phi) = phi.sin_cos();
+        for m in 0..meridians {
+            let theta = 2.0 * std::f64::consts::PI * m as f64 / meridians as f64;
+            vertices.push(Point3D::new(
+                radius * sin_phi * theta.cos(),
+                radius * cos_phi,
+                radius * sin_phi * theta.sin(),
+            ));
+        }
+    }
+    let north = vertices.len();
+    vertices.push(Point3D::new(0.0, radius, 0.0));
+    let south = vertices.len();
+    vertices.push(Point3D::new(0.0, -radius, 0.0));
+    let ring = |band: usize, m: usize| band * meridians + (m % meridians);
+    let mut faces = Vec::new();
+    for m in 0..meridians {
+        faces.push(vec![north, ring(0, m), ring(0, m + 1)]);
+    }
+    for band in 0..bands - 2 {
+        for m in 0..meridians {
+            faces.push(vec![
+                ring(band, m),
+                ring(band + 1, m),
+                ring(band + 1, m + 1),
+                ring(band, m + 1),
+            ]);
+        }
+    }
+    for m in 0..meridians {
+        faces.push(vec![south, ring(bands - 2, m + 1), ring(bands - 2, m)]);
+    }
+    Mesh { vertices, faces }
+}
+
+#[test]
+fn the_volumetric_contract_separates_a_hollow_body_from_a_solid_one() {
+    // Both bodies are genus-0, watertight and dimensionally compliant, so
+    // only the seventh contract tells them apart.
+    let solid = solid_box();
+    let hollow = hollow_open_cube();
+
+    assert!(solid.verify_manifold_and_no_flaps().is_ok());
+    assert!(hollow.verify_manifold_and_no_flaps().is_ok());
+    assert_eq!(solid.euler_characteristic().0, 2);
+    assert_eq!(hollow.euler_characteristic().0, 2);
+
+    assert!(
+        hollow.enclosed_volume_ratio() < solid.enclosed_volume_ratio(),
+        "the hollow body must fill less of its box"
+    );
+
+    // A box-class specification: a solid box fills all of its bounding box.
+    let box_spec = MeasurementSpec {
+        height_mm: Interval::new(400.0, 600.0),
+        width_mm: Interval::new(400.0, 600.0),
+        depth_mm: Interval::new(400.0, 600.0),
+        min_volumetric_ratio: 0.95,
+    };
+    assert!(box_spec.verify_volumetric_integrity(&solid).is_ok());
+    let error = box_spec.verify_volumetric_integrity(&hollow).unwrap_err();
+    assert!(
+        error.contains("Volumetric structural deficiency"),
+        "unexpected error: {}",
+        error
+    );
+}
+
+#[test]
+fn the_fill_ratio_is_a_property_of_the_shape_not_of_the_mesh() {
+    // A tapered figure fills about 0.47 of its box and a sphere about 0.49,
+    // while a hollow box fills 0.70. No single threshold separates a hollow
+    // cheat from a legitimate shape, which is why the floor belongs to the
+    // asset specification rather than to the library.
+    let humanoid = humanoid_mesh();
+    let sphere = uv_sphere(16, 8);
+    let hollow = hollow_open_cube();
+    let solid = solid_box();
+
+    assert!(humanoid.enclosed_volume_ratio() < 0.50);
+    assert!(sphere.enclosed_volume_ratio() < 0.55);
+    assert!(hollow.enclosed_volume_ratio() > humanoid.enclosed_volume_ratio());
+    assert!((solid.enclosed_volume_ratio() - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn the_reference_humanoid_still_certifies_under_the_seventh_contract() {
+    let certificate = certify(&humanoid_mesh()).expect("the reference asset must verify");
+    assert!(certificate.claims.volumetric_ratio > 0.40);
+    assert!(certificate.claims.peak_strain_ceiling > certificate.claims.epsilon);
+}
+
+#[test]
+fn a_flap_is_rejected_even_though_its_euler_characteristic_is_two() {
+    let mut mesh = solid_box();
+    let base = mesh.vertices.len();
+    mesh.vertices.push(Point3D::new(0.0, 100.0, 0.0));
+    mesh.vertices.push(Point3D::new(100.0, 100.0, 0.0));
+    mesh.faces.push(vec![4, 5, base + 1, base]);
+
+    assert_eq!(mesh.euler_characteristic().0, 2);
+    let error = certify(&mesh).unwrap_err();
+    assert!(
+        error.contains("Non-manifold edge"),
+        "unexpected rejection reason: {}",
+        error
+    );
 }
 
 #[test]

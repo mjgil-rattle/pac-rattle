@@ -161,20 +161,29 @@ deterministic contracts asks whether a body is solid.
   
 ## Verification pipeline
 
-The pipeline in `src/orchestrator.rs` runs six audits in order and refuses to
+The pipeline in `src/orchestrator.rs` runs seven audits in order and refuses to
 issue a certificate if any of them fails:
 
 1. **Topology** — `chi = V - E + F` must be exactly `2` (genus-0 sphere topology).
-2. **Manifold** — every undirected edge must be shared by exactly two faces, so
-   there are no boundary holes and no non-manifold T-junctions.
+2. **Manifold, flaps and junctions** — every undirected edge must be shared by
+   exactly two faces, every edge must be traversed once in each direction, the
+   faces around each vertex must form a single cycle, and the surface must be a
+   single connected component.
 3. **Measurements** — height, width and depth must fall inside the supplied
    `Interval<f64>` tolerances.
-4. **Cross-view projection** — mean silhouette deviation against the reference
+4. **Volumetric integrity** — the enclosed volume of the mesh must fill at
+   least `min_volumetric_ratio` of its bounding box.
+5. **Cross-view projection** — mean silhouette deviation against the reference
    views must satisfy the Azuma–McDiarmid failure bound for `ε`, `δ`.
-5. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
-   rate must not exceed `δ`.
-6. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
+6. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
+   rate must not exceed `δ`, *and* no single pose may exceed the L-infinity
+   peak ceiling.
+7. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
    the Bradley–Terry win probability is reported with its Hoeffding margin.
+
+Contracts 1, 2, 3 and 4 are deterministic: they hold for every input or the
+certificate is not issued. Contracts 5, 6 and 7 are statistical: they hold with
+probability `1 - δ`.
 
 ## Reconciliation with the source design
 
@@ -237,6 +246,17 @@ messages) is unchanged.
   not control, and a face index that does not address a vertex made the
   deformation audit panic. The pipeline now rejects such a mesh up front with
   a reported reason instead of aborting the process.
+* **Face winding.** The reference humanoid's five side and cap faces were wound
+  the wrong way round. The enclosed volume happened to come out right, but the
+  surface was not coherently oriented, so the strict orientation check now
+  rejects it. All four copies of that fixture are corrected.
+* **The seventh deterministic contract.** The closed surface is now measured,
+  not just counted: `Mesh::compute_signed_volume` integrates the signed
+  tetrahedron volumes, and `MeasurementSpec::min_volumetric_ratio` gates the
+  result. The strict topology audit also gained a vertex-link check, which
+  catches a bow-tie junction that the edge-incidence rule alone cannot see, and
+  the deformation audit gained an L-infinity peak ceiling so that a single rare
+  tearing pose is refused rather than averaged away.
 * **Toolchain pin.** `rust-toolchain.toml` pins the compiler to `1.94.1`
   because the certificate signature digests the `Debug` rendering of the claims
   payload; a different compiler could produce a different signature for the
@@ -256,6 +276,14 @@ messages) is unchanged.
 * The certificate signature is a deterministic MurmurHash3-64 digest over the
   metadata and claims payload, standing in for the Ed25519 signing the design
   describes.
+* The volumetric ratio is a property of the *shape*, not of the mesh, so the
+  seventh contract's floor has to be calibrated per asset class. A solid block
+  fills 1.00 of its bounding box, a hollow one 0.70, a sphere 0.49 and the
+  reference tapered humanoid 0.47: no single global floor separates a hollow
+  cheat from a legitimate shape. The floor therefore lives in the asset
+  specification, and the contract catches a hollow cheat only against a
+  specification that states the expected shape. See
+  [`docs/structure-gallery.md`](docs/structure-gallery.md).
 * `rand` is a PCG-style generator, not a formally verified one.
 * The `pac-rattle-verify` CLI implements the design's Phase 5 surface, but its
   audit command takes the measurement spec, reference silhouette, and calibration

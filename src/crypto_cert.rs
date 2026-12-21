@@ -23,6 +23,10 @@ pub struct VerificationClaims {
     pub bradley_terry_win_prob: f64,
     pub epsilon: f64,
     pub delta: f64,
+    /// The fraction of the bounding box the enclosed material fills.
+    pub volumetric_ratio: f64,
+    /// The hard ceiling no single pose was allowed to exceed.
+    pub peak_strain_ceiling: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -42,7 +46,7 @@ impl PrattCertificate {
             asset_name: asset_name.to_string(),
             hash_sha256: mesh_hash.to_string(),
             timestamp,
-            evaluator_id: "PAC_RATTLE_AN_TT_V2.0".to_string(),
+            evaluator_id: "PAC_RATTLE_AN_TT_V3.0".to_string(),
         };
         // Simulated cryptographic signing of metadata + claims payload
         let payload = format!("{:?}|{:?}", metadata, claims);
@@ -92,6 +96,8 @@ mod tests {
             bradley_terry_win_prob: 0.70,
             epsilon: 0.08,
             delta: 0.05,
+            volumetric_ratio: 0.47,
+            peak_strain_ceiling: 0.12,
         }
     }
 
@@ -99,7 +105,7 @@ mod tests {
     fn generated_certificates_verify_their_signature() {
         let cert = PrattCertificate::generate("Paladin_Hero_01", "SHA256_36", claims());
         assert!(cert.verify_signature());
-        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V2.0");
+        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V3.0");
         assert_eq!(cert.metadata.asset_name, "Paladin_Hero_01");
     }
 

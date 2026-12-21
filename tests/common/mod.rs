@@ -30,6 +30,8 @@ pub fn default_spec() -> MeasurementSpec {
         depth_mm: Interval::new(280.0, 320.0),
         // The reference humanoid fills about 0.47 of its bounding box.
         min_volumetric_ratio: 0.40,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     }
 }
 

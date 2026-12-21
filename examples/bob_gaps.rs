@@ -155,6 +155,8 @@ fn dimension_window() -> Result<String, String> {
         width_mm: Interval::new(399.0, 401.0),
         depth_mm: Interval::new(399.0, 401.0),
         min_volumetric_ratio: 0.90,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     spec.verify_mesh_dimensions(&cube)
         .map_err(|error| format!("the cube should fit its own spec: {}", error))?;
@@ -347,6 +349,8 @@ fn volumetric_fill_floor() -> Result<String, String> {
         width_mm: Interval::new(499.0, 501.0),
         depth_mm: Interval::new(499.0, 501.0),
         min_volumetric_ratio: 0.95,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     let solid_fill = solid.enclosed_volume_ratio();
     let hollow_fill = hollow.enclosed_volume_ratio();
@@ -375,6 +379,8 @@ fn signed_certificate() -> Result<String, String> {
             width_mm: Interval::new(max.x - min.x - 1.0, max.x - min.x + 1.0),
             depth_mm: Interval::new(max.z - min.z - 1.0, max.z - min.z + 1.0),
             min_volumetric_ratio: 0.90,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         },
         reference_silhouettes: vec![Silhouette {
             camera: camera.clone(),

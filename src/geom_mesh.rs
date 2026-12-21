@@ -143,6 +143,164 @@ impl Mesh {
         }
     }
 
+    /// How many closed shells the surface has: the connected components.
+    pub fn connected_components(&self) -> usize {
+        let mut parent: Vec<usize> = (0..self.vertices.len()).collect();
+        fn find(parent: &mut [usize], node: usize) -> usize {
+            let mut root = node;
+            while parent[root] != root {
+                root = parent[root];
+            }
+            let mut current = node;
+            while parent[current] != current {
+                let next = parent[current];
+                parent[current] = root;
+                current = next;
+            }
+            root
+        }
+        for face in &self.faces {
+            if face.len() < 2 {
+                continue;
+            }
+            for i in 0..face.len() {
+                let a = face[i];
+                let b = face[(i + 1) % face.len()];
+                if a >= parent.len() || b >= parent.len() {
+                    continue;
+                }
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if ra != rb {
+                    parent[ra] = rb;
+                }
+            }
+        }
+        let used: HashSet<usize> = self
+            .faces
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&index| index < self.vertices.len())
+            .collect();
+        let mut roots: HashSet<usize> = HashSet::new();
+        for vertex in used {
+            roots.insert(find(&mut parent, vertex));
+        }
+        roots.len()
+    }
+
+    /// The genus of the surface, for a closed orientable one.
+    ///
+    /// For `c` shells with total Euler characteristic `χ`: `χ = 2c - 2g`, so
+    /// `g = c - χ/2`. Returns `None` when that is not a non-negative integer
+    /// (a surface with a boundary, or an inconsistent one).
+    pub fn genus(&self) -> Option<u32> {
+        let (chi, _, _, _) = self.euler_characteristic();
+        let shells = self.connected_components() as i32;
+        let twice = 2 * shells - chi;
+        if twice >= 0 && twice % 2 == 0 {
+            Some((twice / 2) as u32)
+        } else {
+            None
+        }
+    }
+
+    /// Counts the edges that are not shared by exactly two faces: the boundary
+    /// edges (one face) and the non-manifold edges (three or more).
+    pub fn edge_accounting(&self) -> (usize, usize) {
+        let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
+        for face in &self.faces {
+            for i in 0..face.len() {
+                let a = face[i];
+                let b = face[(i + 1) % face.len()];
+                let edge = if a < b { (a, b) } else { (b, a) };
+                *counts.entry(edge).or_insert(0) += 1;
+            }
+        }
+        let boundary = counts.values().filter(|&&count| count == 1).count();
+        let nonmanifold = counts.values().filter(|&&count| count > 2).count();
+        (boundary, nonmanifold)
+    }
+
+    /// The shortest distance from a triangle's centre to the opposite surface,
+    /// along the inward normal: the thinnest wall of the mesh.
+    ///
+    /// Sampled at most every `MAX_SAMPLES`-th triangle, so a large mesh costs a
+    /// bounded number of rays. A mesh with no inward hit (an open surface)
+    /// returns `None`.
+    pub fn min_wall_thickness(&self) -> Option<f64> {
+        const MAX_SAMPLES: usize = 512;
+        let triangles = self.triangles();
+        if triangles.is_empty() {
+            return None;
+        }
+        let stride = (triangles.len() / MAX_SAMPLES).max(1);
+        let mut thinnest = f64::INFINITY;
+
+        for (index, triangle) in triangles.iter().enumerate().step_by(stride) {
+            let [a, b, c] = triangle.points;
+            let centroid = Point3D::new(
+                (a.x + b.x + c.x) / 3.0,
+                (a.y + b.y + c.y) / 3.0,
+                (a.z + b.z + c.z) / 3.0,
+            );
+            let normal = cross(&sub(b, a), &sub(c, a));
+            let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+            if length < 1e-12 {
+                continue;
+            }
+            let normal = Point3D::new(normal.x / length, normal.y / length, normal.z / length);
+            // Start just inside the face and look inward.
+            let origin = Point3D::new(
+                centroid.x - normal.x * 1e-6,
+                centroid.y - normal.y * 1e-6,
+                centroid.z - normal.z * 1e-6,
+            );
+            let direction = Point3D::new(-normal.x, -normal.y, -normal.z);
+
+            let mut nearest = f64::INFINITY;
+            for (other_index, other) in triangles.iter().enumerate() {
+                if other_index == index {
+                    continue;
+                }
+                if let Some(distance) = ray_triangle(origin, direction, &other.points) {
+                    if distance > 1e-9 && distance < nearest {
+                        nearest = distance;
+                    }
+                }
+            }
+            // A consistently wound mesh can still be wound *inward* — the
+            // orientation check accepts either as long as it is consistent —
+            // so if the inward ray found nothing, try the other direction.
+            if !nearest.is_finite() {
+                let outward_origin = Point3D::new(
+                    centroid.x + normal.x * 1e-6,
+                    centroid.y + normal.y * 1e-6,
+                    centroid.z + normal.z * 1e-6,
+                );
+                for (other_index, other) in triangles.iter().enumerate() {
+                    if other_index == index {
+                        continue;
+                    }
+                    if let Some(distance) = ray_triangle(outward_origin, normal, &other.points) {
+                        if distance > 1e-9 && distance < nearest {
+                            nearest = distance;
+                        }
+                    }
+                }
+            }
+            if nearest < thinnest {
+                thinnest = nearest;
+            }
+        }
+
+        if thinnest.is_finite() {
+            Some(thinnest)
+        } else {
+            None
+        }
+    }
+
     /// Returns the first pair of faces whose triangles cross each other.
     ///
     /// Two faces that share a vertex are neighbours and are not tested. Every
@@ -640,6 +798,12 @@ pub struct MeasurementSpec {
     /// legitimate shape. Calibrate it against the shape the asset is
     /// supposed to have.
     pub min_volumetric_ratio: f64,
+    /// The largest genus the asset may have. Zero demands a genus-0 solid;
+    /// raise it for a class that legitimately has handles (a mug, a torus).
+    pub max_genus: u32,
+    /// The thinnest wall the asset may have, in millimetres. Zero disables
+    /// the check.
+    pub min_wall_thickness_mm: f64,
 }
 
 impl MeasurementSpec {
@@ -668,6 +832,43 @@ impl MeasurementSpec {
             ));
         }
         Ok(())
+    }
+
+    /// The topology contract: the genus must not exceed `max_genus`.
+    ///
+    /// `max_genus = 0` is the genus-0 solid the reference assets are; a class
+    /// that legitimately has handles raises it rather than being rejected.
+    pub fn verify_genus(&self, mesh: &Mesh) -> Result<u32, String> {
+        let genus = mesh.genus().ok_or_else(|| {
+            "Topological measure is undefined: the surface is not a closed orientable one"
+                .to_string()
+        })?;
+        if genus > self.max_genus {
+            return Err(format!(
+                "Topological violation: genus {} exceeds the maximum {} (euler characteristic {})",
+                genus,
+                self.max_genus,
+                mesh.euler_characteristic().0
+            ));
+        }
+        Ok(genus)
+    }
+
+    /// The wall-thickness contract: the thinnest wall must clear the floor.
+    pub fn verify_wall_thickness(&self, mesh: &Mesh) -> Result<f64, String> {
+        // A mesh with no inward ray hit (an open surface) is bounded by its
+        // own diagonal: never infinity, because a certificate is JSON.
+        let thickness = mesh.min_wall_thickness().unwrap_or_else(|| {
+            let (min, max) = mesh.bounding_box();
+            ((max.x - min.x).powi(2) + (max.y - min.y).powi(2) + (max.z - min.z).powi(2)).sqrt()
+        });
+        if self.min_wall_thickness_mm > 0.0 && thickness < self.min_wall_thickness_mm {
+            return Err(format!(
+                "Wall thickness deficiency: {:.2}mm is below the minimum {:.2}mm",
+                thickness, self.min_wall_thickness_mm
+            ));
+        }
+        Ok(thickness)
     }
 
     /// The seventh deterministic contract: volumetric integrity.
@@ -866,6 +1067,35 @@ fn segment_triangle(p0: Point3D, p1: Point3D, tri: &[Point3D; 3], eps: f64) -> b
     t >= -eps && t <= 1.0 + eps
 }
 
+/// Ray/triangle intersection (Möller–Trumbore), returning the distance along a
+/// unit `direction`, or `None`.
+fn ray_triangle(origin: Point3D, direction: Point3D, tri: &[Point3D; 3]) -> Option<f64> {
+    let edge1 = sub(tri[1], tri[0]);
+    let edge2 = sub(tri[2], tri[0]);
+    let h = cross(&direction, &edge2);
+    let det = edge1.dot(&h);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(origin, tri[0]);
+    let u = inv * s.dot(&h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(&s, &edge1);
+    let v = inv * direction.dot(&q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = inv * edge2.dot(&q);
+    if t > 0.0 {
+        Some(t)
+    } else {
+        None
+    }
+}
+
 /// Two triangles intersect if an edge of either crosses the other, or if they
 /// are coplanar and overlap in the plane.
 ///
@@ -1048,6 +1278,8 @@ mod tests {
             width_mm: Interval::new(9.0, 11.0),
             depth_mm: Interval::new(9.0, 11.0),
             min_volumetric_ratio: 0.0,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         };
         assert!(spec.verify_mesh_dimensions(&cube()).is_ok());
     }
@@ -1059,6 +1291,8 @@ mod tests {
             width_mm: Interval::new(9.0, 11.0),
             depth_mm: Interval::new(9.0, 11.0),
             min_volumetric_ratio: 0.0,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         };
         let err = spec.verify_mesh_dimensions(&cube()).unwrap_err();
         assert!(
@@ -1195,6 +1429,47 @@ mod tests {
             mesh.first_self_intersection().is_some(),
             "the spike must cross the far faces"
         );
+    }
+
+    #[test]
+    fn a_cube_is_as_thick_as_its_side() {
+        let thickness = cube()
+            .min_wall_thickness()
+            .expect("a closed cube has a wall");
+        assert!((thickness - 10.0).abs() < 1e-6, "thickness = {}", thickness);
+    }
+
+    #[test]
+    fn genus_and_shells_are_reported() {
+        let cube = cube();
+        assert_eq!(cube.connected_components(), 1);
+        assert_eq!(cube.genus(), Some(0));
+
+        // Two disjoint cubes: two shells, still genus 0.
+        let mut two = cube.clone();
+        let base = two.vertices.len();
+        for vertex in &cube.vertices {
+            two.vertices
+                .push(Point3D::new(vertex.x + 100.0, vertex.y, vertex.z));
+        }
+        for face in &cube.faces {
+            two.faces
+                .push(face.iter().map(|index| index + base).collect());
+        }
+        assert_eq!(two.connected_components(), 2);
+        assert_eq!(two.genus(), Some(0));
+    }
+
+    #[test]
+    fn the_edge_accounting_counts_boundary_and_nonmanifold_edges() {
+        // A closed cube: every edge is shared by exactly two faces.
+        assert_eq!(cube().edge_accounting(), (0, 0));
+        // A single triangle: its three edges are boundary edges.
+        let open = Mesh {
+            vertices: cube().vertices[..3].to_vec(),
+            faces: vec![vec![0, 1, 2]],
+        };
+        assert_eq!(open.edge_accounting(), (3, 0));
     }
 
     #[test]

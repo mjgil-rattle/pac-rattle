@@ -12,7 +12,7 @@ use common::{
 };
 use pac_rattle::core_stats::Interval;
 use pac_rattle::crypto_cert::PrattCertificate;
-use pac_rattle::geom_mesh::{MeasurementSpec, Point3D};
+use pac_rattle::geom_mesh::{MeasurementSpec, Mesh, Point3D};
 
 /// The audit parameters the reference pipeline is certified under.
 const EPSILON: f64 = 0.08;
@@ -47,7 +47,7 @@ fn a_compliant_asset_is_certified_with_the_expected_claims() {
 fn the_certificate_records_the_evaluator_and_the_asset_name() {
     let certificate = certify(&humanoid_mesh()).unwrap();
     assert_eq!(certificate.metadata.asset_name, "Paladin_Hero_01");
-    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V5.0");
+    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V6.0");
     assert!(certificate.metadata.hash_sha256.starts_with("SHA256_"));
     assert_eq!(certificate.metadata.hash_sha256.len(), 7 + 64);
     assert!(certificate.metadata.timestamp > 0);
@@ -80,11 +80,77 @@ fn the_certificate_carries_the_floor_it_was_certified_against() {
     assert!(certificate.claims.volumetric_ratio >= certificate.claims.min_volumetric_ratio);
 }
 
+/// A closed torus: genus 1, one shell.
+fn torus(major: f64, minor: f64, rings: usize, sides: usize) -> Mesh {
+    let mut vertices = Vec::new();
+    for ring in 0..rings {
+        let u = 2.0 * std::f64::consts::PI * ring as f64 / rings as f64;
+        for side in 0..sides {
+            let v = 2.0 * std::f64::consts::PI * side as f64 / sides as f64;
+            let radius = major + minor * v.cos();
+            vertices.push(Point3D::new(
+                radius * u.cos(),
+                minor * v.sin(),
+                radius * u.sin(),
+            ));
+        }
+    }
+    let mut faces = Vec::new();
+    for ring in 0..rings {
+        for side in 0..sides {
+            let a = ring * sides + side;
+            let b = ((ring + 1) % rings) * sides + side;
+            let c = ((ring + 1) % rings) * sides + (side + 1) % sides;
+            let d = ring * sides + (side + 1) % sides;
+            faces.push(vec![a, b, c, d]);
+        }
+    }
+    Mesh { vertices, faces }
+}
+
 #[test]
 fn a_genus_one_asset_is_rejected_on_its_topology() {
+    // A torus: one shell, genus 1. The reference specification demands genus 0.
+    let mesh = torus(300.0, 100.0, 24, 12);
+    assert_eq!(mesh.genus(), Some(1));
+    let error = certify(&mesh).unwrap_err();
+    assert!(
+        error.contains("Topological violation") && error.contains("genus 1"),
+        "unexpected rejection reason: {}",
+        error
+    );
+}
+
+#[test]
+fn a_spec_that_allows_a_genus_one_asset_accepts_the_torus() {
+    // Raising the genus bound in the specification admits the same shape.
+    let mut spec = default_spec();
+    spec.max_genus = 1;
+    spec.height_mm = Interval::new(0.0, 1000.0);
+    spec.width_mm = Interval::new(0.0, 1000.0);
+    spec.depth_mm = Interval::new(0.0, 1000.0);
+    spec.min_volumetric_ratio = 0.0;
+    let mut pipeline = reference_pipeline();
+    pipeline.spec = spec;
+    let mesh = torus(300.0, 100.0, 24, 12);
+    // The torus needs its own front outline, not the humanoid's.
+    let camera = pac_rattle::projection::CameraView::front();
+    pipeline.reference_silhouettes = vec![pac_rattle::projection::Silhouette {
+        camera: camera.clone(),
+        boundary_points: mesh.vertices.iter().map(|v| camera.project(v)).collect(),
+    }];
+    let certificate = pipeline
+        .verify_asset::<8, 4>("Torus", &mesh, 0.08, 0.05, 0.10, 420, 180)
+        .expect("a torus should certify under a genus-1 specification");
+    assert_eq!(certificate.claims.genus, 1);
+    assert_eq!(certificate.claims.shells, 1);
+}
+
+#[test]
+fn two_disjoint_boxes_are_rejected_as_two_shells() {
     let error = certify(&two_disjoint_boxes()).unwrap_err();
     assert!(
-        error.contains("Topological violation") && error.contains("expected 2"),
+        error.contains("not a single connected component"),
         "unexpected rejection reason: {}",
         error
     );
@@ -314,6 +380,8 @@ fn the_volumetric_contract_separates_a_hollow_body_from_a_solid_one() {
         width_mm: Interval::new(400.0, 600.0),
         depth_mm: Interval::new(400.0, 600.0),
         min_volumetric_ratio: 0.95,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     assert!(box_spec.verify_volumetric_integrity(&solid).is_ok());
     let error = box_spec.verify_volumetric_integrity(&hollow).unwrap_err();
@@ -381,6 +449,29 @@ fn a_self_intersecting_asset_is_rejected() {
         "unexpected rejection reason: {}",
         error
     );
+}
+
+#[test]
+fn a_wall_thickness_floor_rejects_a_thin_walled_asset() {
+    // The hollow block's walls are 100mm; a 150mm floor must reject it, and
+    // the solid block (500mm) must pass the same floor.
+    let mut spec = default_spec();
+    spec.height_mm = Interval::new(0.0, 2000.0);
+    spec.width_mm = Interval::new(0.0, 2000.0);
+    spec.depth_mm = Interval::new(0.0, 2000.0);
+    spec.min_volumetric_ratio = 0.0;
+    spec.min_wall_thickness_mm = 150.0;
+
+    let hollow = hollow_open_cube();
+    let error = spec.verify_wall_thickness(&hollow).unwrap_err();
+    assert!(
+        error.contains("Wall thickness deficiency"),
+        "unexpected rejection reason: {}",
+        error
+    );
+
+    let solid = solid_box();
+    assert!(spec.verify_wall_thickness(&solid).is_ok());
 }
 
 #[test]

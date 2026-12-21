@@ -52,21 +52,17 @@ impl PacRattlePipeline {
         // Step 1: Deterministic Topological & Boundary Verification
         // ----------------------------------------------------
         let (chi, v, e, f) = mesh.euler_characteristic();
+        let genus = self.spec.verify_genus(mesh)?;
+        let shells = mesh.connected_components();
+        let (boundary_edges, nonmanifold_edges) = mesh.edge_accounting();
         println!(
-            "[1/8] Topology audit: V={}, E={}, F={}, chi={}",
-            v, e, f, chi
+            "[1/9] Topology audit PASSED: V={}, E={}, F={}, chi={}, genus={}, shells={}, boundary_edges={}, nonmanifold_edges={}",
+            v, e, f, chi, genus, shells, boundary_edges, nonmanifold_edges
         );
-        if chi != 2 {
-            return Err(format!(
-                "Topological violation: euler characteristic chi = {} (expected 2)",
-                chi
-            )
-            .into());
-        }
         // ----------------------------------------------------
         // Step 2: Strict Manifold, Flap and Junction Audit
         // ----------------------------------------------------
-        println!("[2/8] Manifold and flap audit...");
+        println!("[2/9] Manifold and flap audit...");
         // Reaching this line means the strict audit accepted the surface,
         // which is the manifoldness contract.
         mesh.verify_manifold_and_no_flaps()?;
@@ -82,7 +78,7 @@ impl PacRattlePipeline {
             )
             .into());
         }
-        println!("[3/8] Self-intersection audit: no crossing triangles");
+        println!("[3/9] Self-intersection audit: no crossing triangles");
         // ----------------------------------------------------
         // Step 4: Deterministic Measurement Verification
         // ----------------------------------------------------
@@ -92,7 +88,7 @@ impl PacRattlePipeline {
         let width = max_pt.x - min_pt.x;
         let depth = max_pt.z - min_pt.z;
         println!(
-            "[4/8] Measurement audit PASSED: height={:.1}mm, width={:.1}mm, depth={:.1}mm",
+            "[4/9] Measurement audit PASSED: height={:.1}mm, width={:.1}mm, depth={:.1}mm",
             height, width, depth
         );
         // ----------------------------------------------------
@@ -100,14 +96,22 @@ impl PacRattlePipeline {
         // ----------------------------------------------------
         let volumetric_ratio = mesh.enclosed_volume_ratio();
         println!(
-            "[5/8] Volumetric integrity: enclosed={:.1} mm^3, fills {:.3} of the bounding box (minimum {:.3})",
+            "[5/9] Volumetric integrity: enclosed={:.1} mm^3, fills {:.3} of the bounding box (minimum {:.3})",
             mesh.compute_signed_volume(),
             volumetric_ratio,
             self.spec.min_volumetric_ratio
         );
         self.spec.verify_volumetric_integrity(mesh)?;
         // ----------------------------------------------------
-        // Step 5: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
+        // Step 6: Wall Thickness Audit
+        // ----------------------------------------------------
+        let wall_thickness = self.spec.verify_wall_thickness(mesh)?;
+        println!(
+            "[6/9] Wall thickness audit PASSED: thinnest wall {:.2}mm (minimum {:.2}mm)",
+            wall_thickness, self.spec.min_wall_thickness_mm
+        );
+        // ----------------------------------------------------
+        // Step 7: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
         // ----------------------------------------------------
         let mut cam_list = Vec::with_capacity(K);
         for _ in 0..K {
@@ -122,7 +126,7 @@ impl PacRattlePipeline {
             delta,
         )?;
         println!(
-            "[6/8] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
+            "[7/9] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
             mean_proj_err, epsilon, delta
         );
         // ----------------------------------------------------
@@ -143,7 +147,7 @@ impl PacRattlePipeline {
             peak_strain_ceiling,
         )?;
         println!(
-            "[7/8] Pose deformability audit PASSED: max strain={:.4} (peak ceiling {:.4}) across P={} poses",
+            "[8/9] Pose deformability audit PASSED: max strain={:.4} (peak ceiling {:.4}) across P={} poses",
             max_strain, peak_strain_ceiling, P
         );
         // ----------------------------------------------------
@@ -163,7 +167,7 @@ impl PacRattlePipeline {
         let (win_prob, margin) =
             BradleyTerrySolver::evaluate_pairwise_preference(bt_wins_a, bt_wins_b, delta)?;
         println!(
-            "[8/8] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2}",
+            "[9/9] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2}",
             lower_bound, win_prob, margin
         );
         // ----------------------------------------------------
@@ -184,6 +188,11 @@ impl PacRattlePipeline {
             volumetric_ratio,
             peak_strain_ceiling,
             min_volumetric_ratio: self.spec.min_volumetric_ratio,
+            genus,
+            shells,
+            boundary_edges,
+            nonmanifold_edges,
+            min_wall_thickness_mm: wall_thickness,
         };
         let mesh_hash = crate::crypto_cert::mesh_content_hash(mesh);
         let spec_hash = crate::crypto_cert::spec_hash(&self.spec, &self.reference_silhouettes);
@@ -213,6 +222,8 @@ mod tests {
             width_mm: crate::core_stats::Interval::new(480.0, 520.0),
             depth_mm: crate::core_stats::Interval::new(280.0, 320.0),
             min_volumetric_ratio: 0.40,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         }
     }
 

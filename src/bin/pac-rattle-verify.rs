@@ -76,6 +76,8 @@ fn build_derived_pipeline(mesh: &Mesh) -> PacRattlePipeline {
         width_mm: Interval::new(max_pt.x - min_pt.x - pad, max_pt.x - min_pt.x + pad),
         depth_mm: Interval::new(max_pt.z - min_pt.z - pad, max_pt.z - min_pt.z + pad),
         min_volumetric_ratio: 0.0,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     let camera = CameraView::front();
     let boundary_points = mesh.vertices.iter().map(|v| camera.project(v)).collect();
@@ -99,6 +101,8 @@ fn build_reference_pipeline() -> PacRattlePipeline {
         depth_mm: Interval::new(280.0, 320.0),
         // The reference humanoid fills about 0.47 of its bounding box.
         min_volumetric_ratio: 0.40,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
 
     let ref_cam = CameraView::front();

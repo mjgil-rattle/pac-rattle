@@ -86,6 +86,8 @@ fn build_pipeline() -> PacRattlePipeline {
         // The reference humanoid is a tapered figure: it fills about 0.47 of
         // its bounding box, so the floor sits below that.
         min_volumetric_ratio: 0.40,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     // 2. Setup Reference Silhouettes (front view outline of the ideal reference geometry)
     let ref_cam = CameraView::front();
@@ -221,6 +223,8 @@ mod tests {
             width_mm: Interval::new(480.0, 520.0),
             depth_mm: Interval::new(280.0, 320.0),
             min_volumetric_ratio: 0.40,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         };
         assert!(spec.verify_mesh_dimensions(&mesh).is_ok());
         let (min_pt, max_pt) = mesh.bounding_box();

@@ -104,6 +104,8 @@ fn audit(mesh: &Mesh) -> String {
         // threshold belongs to a per-asset calibration, and the gallery covers
         // shapes with legitimate fill ratios from 0.10 to 1.00.
         min_volumetric_ratio: 0.0,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
 
     // The reference silhouette is the mesh's own front projection, so the

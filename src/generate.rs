@@ -53,6 +53,8 @@ impl Design {
             width_mm: Interval::new(width - tolerance, width + tolerance),
             depth_mm: Interval::new(depth - tolerance, depth + tolerance),
             min_volumetric_ratio: self.min_fill,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         }
     }
 

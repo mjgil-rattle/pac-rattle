@@ -36,6 +36,15 @@ pub struct VerificationClaims {
     pub volumetric_ratio: f64,
     /// The hard ceiling no single pose was allowed to exceed.
     pub peak_strain_ceiling: f64,
+    /// The genus of the surface (0 for a solid without handles).
+    pub genus: u32,
+    /// How many closed shells the surface has.
+    pub shells: usize,
+    /// Edges used by a single face, and edges used by three or more.
+    pub boundary_edges: usize,
+    pub nonmanifold_edges: usize,
+    /// The thinnest wall of the mesh, in millimetres.
+    pub min_wall_thickness_mm: f64,
     /// The volumetric floor the asset was certified against.
     ///
     /// The floor belongs to the asset's specification rather than to the
@@ -114,7 +123,7 @@ impl PrattCertificate {
             asset_name: asset_name.to_string(),
             hash_sha256: mesh_hash.to_string(),
             timestamp,
-            evaluator_id: "PAC_RATTLE_AN_TT_V5.0".to_string(),
+            evaluator_id: "PAC_RATTLE_AN_TT_V6.0".to_string(),
             signer: issuer.public_key_hex(),
             spec_hash: spec_hash.to_string(),
         };
@@ -230,6 +239,11 @@ mod tests {
             volumetric_ratio: 0.47,
             peak_strain_ceiling: 0.12,
             min_volumetric_ratio: 0.40,
+            genus: 0,
+            shells: 1,
+            boundary_edges: 0,
+            nonmanifold_edges: 0,
+            min_wall_thickness_mm: 300.0,
         }
     }
 
@@ -243,7 +257,7 @@ mod tests {
             claims(),
         );
         assert!(cert.verify_signature());
-        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V5.0");
+        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V6.0");
         assert_eq!(cert.metadata.asset_name, "Paladin_Hero_01");
     }
 
@@ -396,6 +410,8 @@ mod tests {
             width_mm: Interval::new(9.0, 11.0),
             depth_mm: Interval::new(9.0, 11.0),
             min_volumetric_ratio: 0.5,
+            max_genus: 0,
+            min_wall_thickness_mm: 0.0,
         };
         let first = spec_hash(&spec, std::slice::from_ref(&silhouette));
         assert!(first.starts_with("SHA256_"));

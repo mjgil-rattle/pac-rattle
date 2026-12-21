@@ -47,6 +47,11 @@ fn healthy_claims() -> VerificationClaims {
         volumetric_ratio: 0.47,
         peak_strain_ceiling: 0.12,
         min_volumetric_ratio: 0.40,
+        genus: 0,
+        shells: 1,
+        boundary_edges: 0,
+        nonmanifold_edges: 0,
+        min_wall_thickness_mm: 300.0,
     }
 }
 

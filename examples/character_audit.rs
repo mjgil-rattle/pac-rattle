@@ -223,6 +223,8 @@ fn derived_pipeline(mesh: &Mesh) -> PacRattlePipeline {
             max_pt.z - min_pt.z + tolerance,
         ),
         min_volumetric_ratio: 0.0,
+        max_genus: 0,
+        min_wall_thickness_mm: 0.0,
     };
     let camera = CameraView::front();
     let boundary_points = mesh

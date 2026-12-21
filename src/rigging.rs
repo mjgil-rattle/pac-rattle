@@ -93,11 +93,7 @@ pub fn sample_natural_pose(skeleton: &Skeleton) -> Rand<Skeleton> {
 }
 
 /// Computes localized mesh deformation strain under a posed skeleton.
-pub fn compute_deformation_strain(
-    mesh: &Mesh,
-    rest_skel: &Skeleton,
-    posed_skel: &Skeleton,
-) -> f64 {
+pub fn compute_deformation_strain(mesh: &Mesh, rest_skel: &Skeleton, posed_skel: &Skeleton) -> f64 {
     // Computes vertex displacement variance and edge strain ratio
     let mut total_strain = 0.0;
     let mut edge_count = 0;
@@ -178,7 +174,10 @@ mod tests {
         assert_eq!(s.bones[0].name, "Root");
         assert!(s.bones[0].parent_idx.is_none());
         assert_eq!(s.bones[1].parent_idx, Some(0));
-        assert!(s.bones.iter().all(|b| b.current_rotation == [0.0, 0.0, 0.0]));
+        assert!(s
+            .bones
+            .iter()
+            .all(|b| b.current_rotation == [0.0, 0.0, 0.0]));
     }
 
     #[test]
@@ -249,7 +248,9 @@ mod tests {
         let poses = Sample::<Skeleton, 20>::new(poses);
         let result = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Deformation verification failed"));
+        assert!(result
+            .unwrap_err()
+            .contains("Deformation verification failed"));
     }
 
     #[test]

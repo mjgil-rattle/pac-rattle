@@ -2,3 +2,7 @@
 **/*.rs.bk
 *.pdb
 .DS_Store
+
+# Certificates and sample meshes produced by the pac-rattle-verify CLI.
+*.pratt
+sample_humanoid.json

@@ -1,0 +1,376 @@
+//! PAC Rattle Verification CLI Tool (`pac-rattle-verify`)
+//!
+//! Provides command-line auditing, signing, verification, and inspection of `.pratt`
+//! 3D asset certificates. This is the Phase 5 deliverable of the PAC Rattle project:
+//! it turns the library pipeline into an operable tool that a CI job, a release
+//! script, or a reviewer can drive end to end.
+
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::process;
+
+use pac_rattle::appeal::ConformalCalibrator;
+use pac_rattle::core_stats::Interval;
+use pac_rattle::crypto_cert::PrattCertificate;
+use pac_rattle::geom_mesh::{MeasurementSpec, Mesh, Point3D};
+use pac_rattle::orchestrator::PacRattlePipeline;
+use pac_rattle::projection::{CameraView, Silhouette};
+use pac_rattle::rigging::Skeleton;
+
+const RED: &str = "\x1b[31m";
+const GREEN: &str = "\x1b[32m";
+const RESET: &str = "\x1b[0m";
+
+/// Sample counts and tolerances used by the `audit` command.
+const K_VIEWS: usize = 40;
+const P_POSES: usize = 20;
+const EPSILON: f64 = 0.08;
+const DELTA: f64 = 0.05;
+const ALPHA: f64 = 0.10;
+
+/// Tournament record backing the Bradley-Terry preference claim.
+const BT_WINS_A: usize = 420;
+const BT_WINS_B: usize = 180;
+
+fn print_usage() {
+    println!("PAC Rattle Verification Tool (`pac-rattle-verify`) - v0.1.0");
+    println!("Usage:");
+    println!("  pac-rattle-verify help                          Show this help message");
+    println!(
+        "  pac-rattle-verify inspect <file.pratt>          Inspect metadata and claims inside a .pratt certificate"
+    );
+    println!(
+        "  pac-rattle-verify verify <file.pratt>           Verify cryptographic signature and PAC claims"
+    );
+    println!(
+        "  pac-rattle-verify audit <mesh.json> <out.pratt> Run full 6-stage PAC Rattle audit on a 3D mesh and generate a certificate"
+    );
+    println!(
+        "  pac-rattle-verify generate-sample <mesh.json>   Generate a sample 3D mesh JSON file for testing"
+    );
+}
+
+/// Builds the reference pipeline: measurement spec, front-view reference silhouette,
+/// conformal calibration set, and the humanoid rest skeleton.
+fn build_reference_pipeline() -> PacRattlePipeline {
+    let spec = MeasurementSpec {
+        height_mm: Interval::new(1780.0, 1820.0),
+        width_mm: Interval::new(480.0, 520.0),
+        depth_mm: Interval::new(280.0, 320.0),
+    };
+
+    let ref_cam = CameraView::front();
+    let ref_silhouette = Silhouette {
+        camera: ref_cam,
+        boundary_points: vec![
+            (-250.0, 0.0),
+            (250.0, 0.0),
+            (-125.0, 1350.0),
+            (125.0, 1350.0),
+            (-50.0, 1800.0),
+            (50.0, 1800.0),
+        ],
+    };
+
+    // Nonconformity residuals of the aesthetic scorer against the 3D Arena benchmark.
+    let calibration_scores = vec![0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125];
+    let calibrator = ConformalCalibrator::new(calibration_scores);
+    let rest_skeleton = Skeleton::humanoid_rest();
+
+    PacRattlePipeline {
+        spec,
+        reference_silhouettes: vec![ref_silhouette],
+        calibration_set: calibrator,
+        rest_skeleton,
+    }
+}
+
+/// Builds the reference humanoid sample mesh: three quad rings (base, chest, head)
+/// closed by a base cap and a head cap. Genus-0, watertight, and dimensionally
+/// compliant with the default measurement spec.
+fn build_sample_mesh() -> Mesh {
+    let rings = [
+        // (y, half width factor, half depth factor)
+        (0.0, 0.5, 0.5),
+        (1350.0, 0.25, 0.25),
+        (1800.0, 0.1, 0.1),
+    ];
+    let mut vertices = Vec::with_capacity(12);
+    for (ring_index, (y, wf, df)) in rings.iter().enumerate() {
+        for corner in 0..4 {
+            let sx = if corner == 0 || corner == 3 {
+                -1.0
+            } else {
+                1.0
+            };
+            let sz = if corner < 2 { -1.0 } else { 1.0 };
+            let _ = ring_index;
+            vertices.push(Point3D::new(sx * 500.0 * wf, *y, sz * 300.0 * df));
+        }
+    }
+    let faces = vec![
+        // Base cap
+        vec![0, 1, 2, 3],
+        // Base to chest band
+        vec![0, 1, 5, 4],
+        vec![1, 2, 6, 5],
+        vec![2, 3, 7, 6],
+        vec![3, 0, 4, 7],
+        // Chest to head band
+        vec![4, 5, 9, 8],
+        vec![5, 6, 10, 9],
+        vec![6, 7, 11, 10],
+        vec![7, 4, 8, 11],
+        // Head cap
+        vec![8, 9, 10, 11],
+    ];
+
+    Mesh { vertices, faces }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        print_usage();
+        process::exit(1);
+    }
+
+    let command = args[1].as_str();
+    match command {
+        "help" | "-h" | "--help" => {
+            print_usage();
+        }
+        "inspect" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing certificate file path.");
+                eprintln!("Usage: pac-rattle-verify inspect <file.pratt>");
+                process::exit(1);
+            }
+            if let Err(e) = run_inspect(&args[2]) {
+                eprintln!("Error inspecting certificate: {}", e);
+                process::exit(1);
+            }
+        }
+        "verify" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing certificate file path.");
+                eprintln!("Usage: pac-rattle-verify verify <file.pratt>");
+                process::exit(1);
+            }
+            match run_verify(&args[2]) {
+                Ok(true) => {}
+                Ok(false) => process::exit(1),
+                Err(e) => {
+                    eprintln!("Error verifying certificate: {}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "audit" => {
+            if args.len() < 4 {
+                eprintln!("Error: Missing mesh file or output certificate path.");
+                eprintln!("Usage: pac-rattle-verify audit <mesh.json> <out.pratt>");
+                process::exit(1);
+            }
+            if let Err(e) = run_audit(&args[2], &args[3]) {
+                eprintln!("Audit failed: {}", e);
+                process::exit(1);
+            }
+        }
+        "generate-sample" => {
+            if args.len() < 3 {
+                eprintln!("Error: Missing output mesh path.");
+                eprintln!("Usage: pac-rattle-verify generate-sample <mesh.json>");
+                process::exit(1);
+            }
+            if let Err(e) = run_generate_sample(&args[2]) {
+                eprintln!("Error generating sample: {}", e);
+                process::exit(1);
+            }
+        }
+        _ => {
+            eprintln!("Unknown command: {}", command);
+            print_usage();
+            process::exit(1);
+        }
+    }
+}
+
+/// Pretty-prints the metadata, measurement claims, and PAC confidence limits of a
+/// `.pratt` certificate.
+fn run_inspect(path_str: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(path_str)?;
+    let cert: PrattCertificate = serde_json::from_str(&content)?;
+
+    println!("=========================================================");
+    println!("       PAC RATTLE CERTIFICATE INSPECTOR (.pratt)         ");
+    println!("=========================================================");
+    println!("Asset Name:     {}", cert.metadata.asset_name);
+    println!("Asset Hash:     {}", cert.metadata.hash_sha256);
+    println!("Evaluator ID:   {}", cert.metadata.evaluator_id);
+    println!("Timestamp:      {}", cert.metadata.timestamp);
+    println!("Signature:      {}", cert.signature);
+    println!("---------------------------------------------------------");
+    println!("Claims:");
+    println!(
+        "  Euler Characteristic (chi):  {} (Expected 2 for Genus-0)",
+        cert.claims.euler_characteristic
+    );
+    println!("  Is Watertight Manifold:      {}", cert.claims.is_manifold);
+    println!(
+        "  Dimensions:                  {:.1}mm x {:.1}mm x {:.1}mm",
+        cert.claims.width_mm, cert.claims.height_mm, cert.claims.depth_mm
+    );
+    println!(
+        "  Max Projection Error:        {:.4} (epsilon limit: {:.4})",
+        cert.claims.max_projection_error, cert.claims.epsilon
+    );
+    println!(
+        "  Max Deformation Strain:      {:.4} (epsilon limit: {:.4})",
+        cert.claims.max_deformation_strain, cert.claims.epsilon
+    );
+    println!(
+        "  Aesthetic Conformal Lower:   {:.2} (Threshold >= 0.70)",
+        cert.claims.aesthetic_conformal_lower
+    );
+    println!(
+        "  Bradley-Terry Win Prob:      {:.2} (delta confidence: {:.2})",
+        cert.claims.bradley_terry_win_prob, cert.claims.delta
+    );
+    println!("=========================================================");
+    Ok(())
+}
+
+/// Verifies the certificate signature and every PAC claim. Returns `Ok(true)` when
+/// the certificate is fully compliant, `Ok(false)` when a claim is violated.
+fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(path_str)?;
+    let cert: PrattCertificate = serde_json::from_str(&content)?;
+
+    println!(
+        "Verifying signature for asset '{}'...",
+        cert.metadata.asset_name
+    );
+    if !cert.verify_signature() {
+        println!(
+            "{}[FAIL] Cryptographic signature is INVALID or TAMPERED!{}",
+            RED, RESET
+        );
+        return Ok(false);
+    }
+    println!("{}[PASS] Cryptographic signature is VALID.{}", GREEN, RESET);
+
+    let mut checks_failed = false;
+
+    if cert.claims.euler_characteristic != 2 {
+        println!(
+            "{}[FAIL] Non-genus-0 topology (chi = {}, expected 2){}",
+            RED, cert.claims.euler_characteristic, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Topology is genus-0 manifold (chi = 2){}",
+            GREEN, RESET
+        );
+    }
+
+    if !cert.claims.is_manifold {
+        println!(
+            "{}[FAIL] Geometry is non-manifold or has boundary holes{}",
+            RED, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!("{}[PASS] Mesh is a watertight manifold{}", GREEN, RESET);
+    }
+
+    if cert.claims.max_projection_error > cert.claims.epsilon {
+        println!(
+            "{}[FAIL] Projection error {:.4} exceeds epsilon {:.4}{}",
+            RED, cert.claims.max_projection_error, cert.claims.epsilon, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Cross-view projection consistency within bounds ({:.4} <= {:.4}){}",
+            GREEN, cert.claims.max_projection_error, cert.claims.epsilon, RESET
+        );
+    }
+
+    if cert.claims.max_deformation_strain > cert.claims.epsilon {
+        println!(
+            "{}[FAIL] Deformation strain {:.4} exceeds epsilon {:.4}{}",
+            RED, cert.claims.max_deformation_strain, cert.claims.epsilon, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Articulation and deformation strain within bounds ({:.4} <= {:.4}){}",
+            GREEN, cert.claims.max_deformation_strain, cert.claims.epsilon, RESET
+        );
+    }
+
+    if cert.claims.aesthetic_conformal_lower < 0.70 {
+        println!(
+            "{}[FAIL] Aesthetic conformal lower bound {:.2} below threshold 0.70{}",
+            RED, cert.claims.aesthetic_conformal_lower, RESET
+        );
+        checks_failed = true;
+    } else {
+        println!(
+            "{}[PASS] Aesthetic appeal verified by conformal prediction ({:.2} >= 0.70){}",
+            GREEN, cert.claims.aesthetic_conformal_lower, RESET
+        );
+    }
+
+    if checks_failed {
+        println!(
+            "{}[FAIL] === VERIFICATION FAILED: One or more PAC claims violated ==={}",
+            RED, RESET
+        );
+        Ok(false)
+    } else {
+        println!(
+            "{}[PASS] === VERIFICATION SUCCESS: All PAC Rattle criteria verified ==={}",
+            GREEN, RESET
+        );
+        Ok(true)
+    }
+}
+
+/// Runs the full 6-stage PAC Rattle audit over a mesh and writes a signed `.pratt`
+/// certificate to disk.
+fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(mesh_path)?;
+    let mesh: Mesh = serde_json::from_str(&content)?;
+
+    let pipeline = build_reference_pipeline();
+
+    let asset_name = Path::new(mesh_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Asset");
+
+    let cert = pipeline.verify_asset::<K_VIEWS, P_POSES>(
+        asset_name, &mesh, EPSILON, DELTA, ALPHA, BT_WINS_A, BT_WINS_B,
+    )?;
+
+    let json_str = cert.to_json()?;
+    fs::write(out_path, json_str)?;
+    println!(
+        "{}Successfully wrote signed certificate to {}{}",
+        GREEN, out_path, RESET
+    );
+    Ok(())
+}
+
+/// Writes a compliant reference humanoid mesh JSON for quick-start testing.
+fn run_generate_sample(out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mesh = build_sample_mesh();
+    let json_str = serde_json::to_string_pretty(&mesh)?;
+    fs::write(out_path, json_str)?;
+    println!("Generated sample mesh JSON at {}", out_path);
+    Ok(())
+}

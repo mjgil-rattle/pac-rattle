@@ -23,11 +23,16 @@ The design and the reference implementation in this repository come from the
 Gemini design conversation
 *Assessing Rattle for 3D*
 ("can you write it all?" — *complete reference implementation of PAC Rattle
-(`pac_rattle`) written in Rust*). The nine source files below are that
-implementation; the sections [Reconciliation with the source
-design](#reconciliation-with-the-source-design) list every place where the code
-had to be adjusted so that it compiles and so that its own documented success
-path is actually reachable.
+(`pac_rattle`) written in Rust*). The nine source files in the [module
+map](#module-map) are that implementation; the sections [Reconciliation with the
+source design](#reconciliation-with-the-source-design) list every place where
+the code had to be adjusted so that it compiles and so that its own documented
+success path is actually reachable.
+
+The library surface, the `pac-rattle-verify` command line tool, the CI
+pipelines, and the pinned toolchain are additions on top of that design: they
+implement the design's own Phase 5 and operational milestones without changing
+any library rule.
 
 ## Module map
 
@@ -42,6 +47,9 @@ path is actually reachable.
 | `src/crypto_cert.rs` | `.pratt` certificate format, hashing, signature validation. |
 | `src/orchestrator.rs` | Unified evaluation workflow, proof verification, certificate signing. |
 | `src/main.rs` | End-to-end executable test suite simulating 3D character asset verification. |
+| `src/lib.rs` | Library root: publishes the modules above as the `pac_rattle` crate. |
+| `src/bin/pac-rattle-verify.rs` | Phase 5 CLI: inspect, verify, audit, and sample generation for `.pratt` certificates. |
+| `tests/cli.rs` | End-to-end tests that drive the `pac-rattle-verify` binary as a subprocess. |
 
 ## Build, test, run
 
@@ -69,6 +77,50 @@ PASSED REJECTION: Pipeline correctly rejected defective asset:
  -> Non-manifold geometry or open boundary holes detected
 ```
 
+## Command line tool (`pac-rattle-verify`)
+
+The Phase 5 tool turns the pipeline into an operable utility: it audits a mesh,
+signs a `.pratt` certificate, and re-checks that certificate's signature and
+every PAC claim.
+
+```bash
+# Generate a compliant reference humanoid mesh for a quick start.
+pac-rattle-verify generate-sample sample_humanoid.json
+
+# Run the full 6-stage audit and sign the certificate.
+pac-rattle-verify audit sample_humanoid.json paladin.pratt
+
+# Pretty-print the certificate metadata and claims.
+pac-rattle-verify inspect paladin.pratt
+
+# Verify the signature and re-check every PAC claim (non-zero exit on failure).
+pac-rattle-verify verify paladin.pratt
+```
+
+| Command | Effect |
+| --- | --- |
+| `generate-sample <mesh.json>` | Writes a genus-0, watertight humanoid mesh that satisfies the default measurement spec. |
+| `audit <mesh.json> <out.pratt>` | Runs the six audits; writes a signed certificate, or exits non-zero without writing one. |
+| `inspect <file.pratt>` | Prints the asset metadata, the measured dimensions, and the `(ε, δ, α)` bounds each claim was proven under. |
+| `verify <file.pratt>` | Checks the certificate signature and each claim: topology, manifoldness, projection error, deformation strain, and the conformal aesthetic lower bound. |
+
+The audit command uses the reference measurement spec (1800 × 500 × 300mm within
+the documented tolerances), the front-view reference silhouette, the conformal
+calibration set, and the humanoid rest skeleton. The Bradley-Terry claim is
+backed by a 420–180 tournament record.
+
+## Continuous integration
+  
+  GitHub Actions (`.github/workflows/ci.yml`) runs the gates — format check,
+  `clippy -D warnings`, tests, release build, and an end-to-end smoke test of the
+  CLI — in parallel `lint`, `test`, and `build` jobs on push and pull requests to
+  `main`.
+  
+  The workflow pins the toolchain to the version in `rust-toolchain.toml`. That
+  pin is load-bearing rather than cosmetic: the certificate signature is a digest
+  over the `Debug` rendering of the claims payload, so the compiler version is
+  part of the artifact contract.
+  
 ## Verification pipeline
 
 The pipeline in `src/orchestrator.rs` runs six audits in order and refuses to
@@ -133,6 +185,26 @@ messages) is unchanged.
   pass that depended on the RNG seed. The ROM is now ±0.30 / ±0.20 / ±0.15 rad so
   every natural pose stays inside the tolerance.
 
+**Phase 5 additions**
+
+* **Library and binaries.** The design shipped nine files as a single executable.
+  They are now the `pac_rattle` library (`src/lib.rs` plus the nine modules), so
+  the reference demo (`src/main.rs`) and the Phase 5 CLI
+  (`src/bin/pac-rattle-verify.rs`) drive the same pipeline instead of two
+  copies of it.
+* **Mesh serialization.** `Mesh` and `Point3D` now derive `Serialize` and
+  `Deserialize`, which the CLI needs to read a mesh from disk and write the
+  sample mesh back out. No library rule depends on it.
+* **Toolchain pin.** `rust-toolchain.toml` pins the compiler to `1.94.1`
+  because the certificate signature digests the `Debug` rendering of the claims
+  payload; a different compiler could produce a different signature for the
+  same asset.
+* **Lint fixes.** `base.min(1.0).max(0.0)` became `base.clamp(0.0, 1.0)`,
+  `PerceptualAuditor` gained the `Default` implementation `clippy` asks for, and
+  `verify_asset` carries a scoped `too_many_arguments` allowance because its
+  signature is the design's own certification contract. No threshold, formula,
+  bound, or message changed.
+
 ## Known limitations
 
 * `verify_cross_view_consistency` samples random cameras but still measures the
@@ -143,8 +215,10 @@ messages) is unchanged.
   metadata and claims payload, standing in for the Ed25519 signing the design
   describes.
 * `rand` is a PCG-style generator, not a formally verified one.
-* The `pac-rattle-verify` CLI named in the design's Phase 5 is not part of this
-  repository.
+* The `pac-rattle-verify` CLI implements the design's Phase 5 surface, but its
+  audit command takes the measurement spec, reference silhouette, and calibration
+  set from the built-in reference configuration rather than from the command
+  line; the design does not specify flags for them.
 
 ## License
 

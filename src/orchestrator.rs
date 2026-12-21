@@ -2,9 +2,9 @@
 use crate::appeal::{BradleyTerrySolver, ConformalCalibrator, PerceptualAuditor};
 use crate::core_stats::{Sample, VerifiedRng};
 use crate::crypto_cert::{PrattCertificate, VerificationClaims};
-use crate::geom_mesh::{Mesh, MeasurementSpec};
-use crate::projection::{CameraView, Silhouette, verify_cross_view_consistency};
-use crate::rigging::{Skeleton, sample_natural_pose, verify_pose_deformability};
+use crate::geom_mesh::{MeasurementSpec, Mesh};
+use crate::projection::{verify_cross_view_consistency, CameraView, Silhouette};
+use crate::rigging::{sample_natural_pose, verify_pose_deformability, Skeleton};
 use std::error::Error;
 
 pub struct PacRattlePipeline {
@@ -15,6 +15,10 @@ pub struct PacRattlePipeline {
 }
 
 impl PacRattlePipeline {
+    // The argument list mirrors the Phase design contract for the certification
+    // entry point: identity, subject, the three PAC parameters, and the
+    // Bradley-Terry tournament record.
+    #[allow(clippy::too_many_arguments)]
     pub fn verify_asset<const K: usize, const P: usize>(
         &self,
         asset_name: &str,
@@ -31,7 +35,10 @@ impl PacRattlePipeline {
         // Step 1: Deterministic Topological & Boundary Verification
         // ----------------------------------------------------
         let (chi, v, e, f) = mesh.euler_characteristic();
-        println!("[1/6] Topology audit: V={}, E={}, F={}, chi={}", v, e, f, chi);
+        println!(
+            "[1/6] Topology audit: V={}, E={}, F={}, chi={}",
+            v, e, f, chi
+        );
         if chi != 2 {
             return Err(format!(
                 "Topological violation: euler characteristic chi = {} (expected 2)",
@@ -84,13 +91,8 @@ impl PacRattlePipeline {
             pose_list.push(pose_sampler.sample(&mut rng));
         }
         let pose_samples = Sample::<Skeleton, P>::new(pose_list);
-        let max_strain = verify_pose_deformability(
-            mesh,
-            &self.rest_skeleton,
-            &pose_samples,
-            epsilon,
-            delta,
-        )?;
+        let max_strain =
+            verify_pose_deformability(mesh, &self.rest_skeleton, &pose_samples, epsilon, delta)?;
         println!(
             "[5/6] Pose deformability audit PASSED: max strain={:.4} across P={} poses",
             max_strain, P

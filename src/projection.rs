@@ -75,7 +75,11 @@ pub struct Silhouette {
 
 impl Silhouette {
     pub fn compute_projection_error(&self, mesh: &Mesh) -> f64 {
-        let projected: Vec<(f64, f64)> = mesh.vertices.iter().map(|v| self.camera.project(v)).collect();
+        let projected: Vec<(f64, f64)> = mesh
+            .vertices
+            .iter()
+            .map(|v| self.camera.project(v))
+            .collect();
         // Calculate average Chamfer/Hausdorff distance between boundary points and mesh projection
         let mut total_err = 0.0;
         for &(bx, by) in &self.boundary_points {
@@ -166,7 +170,8 @@ mod tests {
     fn random_camera_has_a_unit_direction() {
         let mut rng = VerifiedRng::new(5);
         let cam = CameraView::random(&mut rng);
-        let norm = (cam.direction[0].powi(2) + cam.direction[1].powi(2) + cam.direction[2].powi(2)).sqrt();
+        let norm =
+            (cam.direction[0].powi(2) + cam.direction[1].powi(2) + cam.direction[2].powi(2)).sqrt();
         assert!((norm - 1.0).abs() < 1e-9);
     }
 
@@ -203,7 +208,8 @@ mod tests {
             CameraView::left(),
             CameraView::right(),
         ]);
-        let err = verify_cross_view_consistency(&mesh, &[silhouette], &cameras, 0.08, 0.05).unwrap();
+        let err =
+            verify_cross_view_consistency(&mesh, &[silhouette], &cameras, 0.08, 0.05).unwrap();
         assert!(err < 1e-9);
     }
 

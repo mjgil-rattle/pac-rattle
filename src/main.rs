@@ -1,24 +1,14 @@
 //! Main executable demonstrating PAC Rattle verification on 3D Character Generation.
-// The modules below form the library surface of PAC Rattle; this binary only
-// exercises part of it, so public items that the executable does not call are
-// still expected.
-#![allow(dead_code)]
+//!
+//! This binary exercises the `pac_rattle` library surface; the full command line
+//! tooling lives in `src/bin/pac-rattle-verify.rs`.
 
-mod appeal;
-mod core_stats;
-mod crypto_cert;
-mod geom_mesh;
-mod orchestrator;
-mod projection;
-mod proofs;
-mod rigging;
-
-use appeal::ConformalCalibrator;
-use core_stats::Interval;
-use geom_mesh::{MeasurementSpec, Mesh, Point3D};
-use orchestrator::PacRattlePipeline;
-use projection::{CameraView, Silhouette};
-use rigging::Skeleton;
+use pac_rattle::appeal::ConformalCalibrator;
+use pac_rattle::core_stats::Interval;
+use pac_rattle::geom_mesh::{MeasurementSpec, Mesh, Point3D};
+use pac_rattle::orchestrator::PacRattlePipeline;
+use pac_rattle::projection::{CameraView, Silhouette};
+use pac_rattle::rigging::Skeleton;
 
 /// Deterministic generator noise applied around the ideal reference geometry.
 /// Bounded by ±0.03mm on the horizontal axes so that topology and the measured
@@ -41,7 +31,11 @@ fn create_mock_humanoid_mesh(height: f64, width: f64, depth: f64) -> Mesh {
     let mut vertices = Vec::with_capacity(12);
     for (ring_index, (y, wf, df)) in rings.iter().enumerate() {
         for corner in 0..4 {
-            let sx = if corner == 0 || corner == 3 { -1.0 } else { 1.0 };
+            let sx = if corner == 0 || corner == 3 {
+                -1.0
+            } else {
+                1.0
+            };
             let sz = if corner < 2 { -1.0 } else { 1.0 };
             let index = ring_index * 4 + corner;
             vertices.push(Point3D::new(
@@ -105,9 +99,7 @@ fn build_pipeline() -> PacRattlePipeline {
     };
     // 3. Setup Conformal Calibration Scores (nonconformity residuals of the aesthetic
     //    scorer against the 3D Arena benchmark: |human rating - model score|)
-    let calibration_scores = vec![
-        0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125,
-    ];
+    let calibration_scores = vec![0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125];
     let calibrator = ConformalCalibrator::new(calibration_scores);
     // 4. Setup Rest Skeleton
     let rest_skeleton = Skeleton::humanoid_rest();

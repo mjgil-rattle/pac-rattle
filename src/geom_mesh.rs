@@ -1,8 +1,9 @@
 //! Deterministic half-edge topological mesh data structures and physical measurement verifiers.
 use crate::core_stats::Interval;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point3D {
     pub x: f64,
     pub y: f64,
@@ -15,11 +16,12 @@ impl Point3D {
     }
 
     pub fn dist(&self, other: &Self) -> f64 {
-        ((self.x - other.x).powi(2) + (self.y - other.y).powi(2) + (self.z - other.z).powi(2)).sqrt()
+        ((self.x - other.x).powi(2) + (self.y - other.y).powi(2) + (self.z - other.z).powi(2))
+            .sqrt()
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mesh {
     pub vertices: Vec<Point3D>,
     pub faces: Vec<Vec<usize>>, // Indices of vertices forming each face
@@ -74,10 +76,7 @@ impl Mesh {
     /// Computes Axis-Aligned Bounding Box (AABB) of the mesh.
     pub fn bounding_box(&self) -> (Point3D, Point3D) {
         if self.vertices.is_empty() {
-            return (
-                Point3D::new(0.0, 0.0, 0.0),
-                Point3D::new(0.0, 0.0, 0.0),
-            );
+            return (Point3D::new(0.0, 0.0, 0.0), Point3D::new(0.0, 0.0, 0.0));
         }
         let mut min_pt = self.vertices[0];
         let mut max_pt = self.vertices[0];
@@ -223,6 +222,10 @@ mod tests {
             depth_mm: Interval::new(9.0, 11.0),
         };
         let err = spec.verify_mesh_dimensions(&cube()).unwrap_err();
-        assert!(err.contains("Height deviation"), "unexpected error: {}", err);
+        assert!(
+            err.contains("Height deviation"),
+            "unexpected error: {}",
+            err
+        );
     }
 }

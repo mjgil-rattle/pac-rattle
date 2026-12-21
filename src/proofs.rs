@@ -86,11 +86,7 @@ impl ConformalCalibrator {
     }
 
     /// Returns a validated predictive interval [score - q, score + q] with guaranteed coverage 1 - alpha.
-    pub fn predict_interval(
-        &self,
-        score: f64,
-        alpha: f64,
-    ) -> Result<(f64, f64), Box<dyn Error>> {
+    pub fn predict_interval(&self, score: f64, alpha: f64) -> Result<(f64, f64), Box<dyn Error>> {
         let q = self.compute_quantile(alpha)?;
         Ok((score - q, score + q))
     }

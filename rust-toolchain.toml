@@ -1,0 +1,6 @@
+# The certificate signature is a digest over the `Debug` rendering of the
+# metadata and claims payload, so the compiler version is part of the artifact
+# contract. Pin it so CI and local development all produce byte-identical
+# certificates.
+[toolchain]
+channel = "1.94.1"

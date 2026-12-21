@@ -155,6 +155,13 @@ is implemented: Kani harnesses (`kani/standalone.rs`, `scripts/run-kani.sh`),
 Verus contracts (`verus/conformal_contracts.rs`, `scripts/run-verus.sh`) and
 property-based oracles (`tests/proptest_geometry.rs`).
 
+```bash
+scripts/demo-rig.sh          # all three layers, with transcripts
+```
+
+[`docs/verification-demo.md`](docs/verification-demo.md) shows what each layer
+looks at and a mutation the rig catches.
+
 ## Roadmap
 
 [`docs/roadmap-v2.md`](docs/roadmap-v2.md) sets out where the crate is, the

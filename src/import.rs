@@ -36,6 +36,10 @@ const WELD_TOLERANCE: f64 = 1e-6;
 pub enum Format {
     /// A glTF 2.0 binary (`.glb`).
     GltfBinary,
+    /// A Wavefront OBJ text file.
+    Obj,
+    /// An STL triangle soup, binary or ASCII.
+    Stl,
     /// The simple `{vertices, faces}` JSON this crate also emits.
     MeshJson,
 }
@@ -91,16 +95,37 @@ impl Imported {
                 })
                 .collect();
             Ok(weld_parts(Format::GltfBinary, raw))
-        } else {
-            let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-            let mesh: Mesh = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        } else if looks_like_stl(bytes) {
+            let mesh = load_stl(bytes)?;
             Ok(weld_parts(
-                Format::MeshJson,
+                Format::Stl,
                 vec![Part {
-                    name: "mesh".to_string(),
+                    name: "stl".to_string(),
                     mesh,
                 }],
             ))
+        } else if let Ok(text) = std::str::from_utf8(bytes) {
+            if looks_like_obj(text) {
+                let mesh = load_obj(text)?;
+                Ok(weld_parts(
+                    Format::Obj,
+                    vec![Part {
+                        name: "obj".to_string(),
+                        mesh,
+                    }],
+                ))
+            } else {
+                let mesh: Mesh = serde_json::from_str(text).map_err(|error| error.to_string())?;
+                Ok(weld_parts(
+                    Format::MeshJson,
+                    vec![Part {
+                        name: "mesh".to_string(),
+                        mesh,
+                    }],
+                ))
+            }
+        } else {
+            Err("unrecognised asset format".to_string())
         }
     }
 
@@ -119,6 +144,130 @@ impl Imported {
         let mesh = Mesh { vertices, faces };
         mesh.welded(weld_tolerance(&mesh))
     }
+}
+
+/// Whether the bytes are an STL: binary STL has no magic, so the check is
+/// that the declared triangle count matches the file length; ASCII STL starts
+/// with `solid`.
+fn looks_like_stl(bytes: &[u8]) -> bool {
+    if bytes.len() >= 84 {
+        let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        if 84 + count * 50 == bytes.len() {
+            return true;
+        }
+    }
+    bytes.starts_with(b"solid")
+}
+
+/// Whether the text is a Wavefront OBJ: it has vertex lines.
+fn looks_like_obj(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("v ") || line.trim() == "v")
+}
+
+/// Parses a Wavefront OBJ: `v` lines and `f` lines (1-based indices, which may
+/// be `a`, `a/b`, `a//c` or `a/b/c`; negative indices count from the end).
+fn load_obj(text: &str) -> Result<Mesh, String> {
+    let mut vertices = Vec::new();
+    let mut faces = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("v ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 3 {
+                return Err("an OBJ vertex line has fewer than three coordinates".to_string());
+            }
+            let read = |text: &str| text.parse::<f64>().map_err(|error| error.to_string());
+            vertices.push(crate::geom_mesh::Point3D::new(
+                read(parts[0])?,
+                read(parts[1])?,
+                read(parts[2])?,
+            ));
+        } else if let Some(rest) = line.strip_prefix("f ") {
+            let mut face = Vec::new();
+            for token in rest.split_whitespace() {
+                let first = token.split('/').next().unwrap_or(token);
+                let index: i64 = first.parse::<i64>().map_err(|error| error.to_string())?;
+                let resolved = if index < 0 {
+                    vertices.len() as i64 + index
+                } else {
+                    index - 1
+                };
+                if resolved < 0 || resolved as usize >= vertices.len() {
+                    return Err(format!("an OBJ face index {} is out of range", index));
+                }
+                face.push(resolved as usize);
+            }
+            if face.len() >= 3 {
+                faces.push(face);
+            }
+        }
+    }
+    if vertices.is_empty() || faces.is_empty() {
+        return Err("the OBJ file has no geometry".to_string());
+    }
+    Ok(Mesh { vertices, faces })
+}
+
+/// Parses an STL triangle soup, binary or ASCII.
+fn load_stl(bytes: &[u8]) -> Result<Mesh, String> {
+    let mut vertices = Vec::new();
+    let mut faces = Vec::new();
+
+    if bytes.len() >= 84 {
+        let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        if 84 + count * 50 == bytes.len() {
+            // Binary: 50 bytes per triangle — a normal, three vertices, and
+            // two attribute bytes.
+            let mut at = 84;
+            for _ in 0..count {
+                at += 12; // the facet normal is not used
+                let base = vertices.len();
+                for _corner in 0..3 {
+                    let read = |offset: usize| {
+                        f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as f64
+                    };
+                    vertices.push(crate::geom_mesh::Point3D::new(
+                        read(at),
+                        read(at + 4),
+                        read(at + 8),
+                    ));
+                    at += 12;
+                }
+                at += 2; // attribute byte count
+                faces.push(vec![base, base + 1, base + 2]);
+            }
+            return Ok(Mesh { vertices, faces });
+        }
+    }
+
+    // ASCII: every triangle has three `vertex` lines.
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let mut pending: Vec<usize> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("vertex ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 3 {
+                return Err("an STL vertex line has fewer than three coordinates".to_string());
+            }
+            let read = |text: &str| text.parse::<f64>().map_err(|error| error.to_string());
+            vertices.push(crate::geom_mesh::Point3D::new(
+                read(parts[0])?,
+                read(parts[1])?,
+                read(parts[2])?,
+            ));
+            pending.push(vertices.len() - 1);
+            if pending.len() == 3 {
+                faces.push(pending.clone());
+                pending.clear();
+            }
+        }
+    }
+    if faces.is_empty() {
+        return Err("the STL file has no triangles".to_string());
+    }
+    Ok(Mesh { vertices, faces })
 }
 
 /// Welds every part and records what that did.
@@ -165,6 +314,61 @@ fn weld_tolerance(mesh: &Mesh) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_obj_file_is_read_and_welded() {
+        // A quad written as four vertices and one face, then a second face
+        // sharing the first edge: the OBJ has no shared vertices to weld (the
+        // indices are shared), so this is a valid two-triangle surface.
+        let text = "v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf 1 2 3 4\n";
+        let imported = Imported::from_bytes(text.as_bytes()).unwrap();
+        assert_eq!(imported.format, Format::Obj);
+        assert_eq!(imported.parts.len(), 1);
+        assert_eq!(imported.parts[0].mesh.vertices.len(), 4);
+        assert_eq!(imported.parts[0].mesh.faces.len(), 1);
+        assert_eq!(imported.parts[0].mesh.faces[0], vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn an_ascii_stl_is_read_as_a_triangle_soup() {
+        let text = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+        let imported = Imported::from_bytes(text.as_bytes()).unwrap();
+        assert_eq!(imported.format, Format::Stl);
+        assert_eq!(imported.parts[0].mesh.faces.len(), 1);
+        assert_eq!(imported.parts[0].mesh.faces[0], vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_binary_stl_is_read_and_its_duplicate_corners_are_welded() {
+        // Two triangles sharing an edge, written as a triangle soup: six
+        // corners, four distinct positions.
+        let mut bytes = vec![0u8; 80];
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        let corners: [[f32; 3]; 6] = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
+        for triangle in corners.chunks(3) {
+            for _ in 0..3 {
+                bytes.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            for corner in triangle {
+                for value in corner {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let imported = Imported::from_bytes(&bytes).unwrap();
+        assert_eq!(imported.format, Format::Stl);
+        assert_eq!(imported.parts[0].mesh.faces.len(), 2);
+        // Welding merges the two shared corners with the four distinct ones.
+        assert_eq!(imported.parts[0].mesh.vertices.len(), 4);
+    }
 
     #[test]
     fn mesh_json_is_one_part_named_after_the_file() {

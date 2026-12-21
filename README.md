@@ -55,7 +55,7 @@ any library rule.
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
 | `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
-| `src/import.rs` | Import layer: format detection, per-part welding, and notes about what the import did. |
+| `src/import.rs` | Import layer: glTF binary, OBJ, STL and mesh JSON; per-part welding; notes about what the import did. |
 | `src/generate.rs` | Ten procedural designs written against the contracts. |
 | `src/minimal.rs` | Ten minimal closed genus-0 solids. |
 | `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |

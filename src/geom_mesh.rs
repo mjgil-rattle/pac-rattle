@@ -143,6 +143,193 @@ impl Mesh {
         }
     }
 
+    /// Returns the first pair of faces whose triangles cross each other.
+    ///
+    /// Two faces that share a vertex are neighbours and are not tested. Every
+    /// other pair is: the broad phase is a bounding-volume hierarchy over
+    /// triangle boxes, and the narrow phase tests each edge of one triangle
+    /// against the other triangle, then a coplanar overlap test for triangles
+    /// that lie in the same plane (an edge test cannot see those, because the
+    /// segment is parallel to the triangle).
+    ///
+    /// A watertight, orientable, χ = 2 mesh can still pass through itself;
+    /// this is the contract that catches it.
+    pub fn first_self_intersection(&self) -> Option<(usize, usize)> {
+        let triangles = self.triangles();
+        if triangles.len() < 2 {
+            return None;
+        }
+        let mut order: Vec<usize> = (0..triangles.len()).collect();
+        let mut nodes: Vec<BvhNode> = Vec::new();
+        build_bvh(&triangles, &mut order, 0, &mut nodes);
+
+        let mut candidates: Vec<usize> = Vec::new();
+        for (i, triangle) in triangles.iter().enumerate() {
+            candidates.clear();
+            query_bvh(
+                &nodes,
+                &order,
+                &triangles,
+                0,
+                &triangle.aabb,
+                &mut candidates,
+            );
+            for &j in &candidates {
+                if j <= i {
+                    continue;
+                }
+                let other = &triangles[j];
+                let shared = triangle.shared_vertices(other);
+                // Faces that share an edge are neighbours; those that share a
+                // single vertex still have to be tested, with that vertex
+                // excluded from the edge tests.
+                if shared.len() >= 2 {
+                    continue;
+                }
+                let shared_vertex = shared.first().copied();
+                if triangles_intersect(triangle, other, shared_vertex, 1e-9) {
+                    return Some((triangle.face.min(other.face), triangle.face.max(other.face)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether any two non-adjacent triangles of the mesh cross.
+    pub fn has_self_intersection(&self) -> bool {
+        self.first_self_intersection().is_some()
+    }
+
+    /// Triangulates every face, keeping the face index and the vertex indices
+    /// for the adjacency check.
+    ///
+    /// A triangle or quad is split directly; a larger polygon is ear-clipped in
+    /// its own plane, because a fan over a concave polygon (a star, an L) puts
+    /// triangles outside the face where they overlap each other.
+    fn triangles(&self) -> Vec<Tri> {
+        let mut out = Vec::new();
+        for (face_index, face) in self.faces.iter().enumerate() {
+            if face.len() < 3 {
+                continue;
+            }
+            for idx in self.face_triangles(face) {
+                let points = [
+                    self.vertices[idx[0]],
+                    self.vertices[idx[1]],
+                    self.vertices[idx[2]],
+                ];
+                out.push(Tri {
+                    points,
+                    idx,
+                    face: face_index,
+                    aabb: Aabb::of(&points),
+                });
+            }
+        }
+        out
+    }
+
+    /// The triangles of one face, as index triples.
+    fn face_triangles(&self, face: &[usize]) -> Vec<[usize; 3]> {
+        if face.len() == 3 {
+            return vec![[face[0], face[1], face[2]]];
+        }
+        if face.len() == 4 {
+            return vec![[face[0], face[1], face[2]], [face[0], face[2], face[3]]];
+        }
+
+        // Project onto the plane of the face by dropping the axis of the
+        // largest normal component.
+        let points: Vec<Point3D> = face.iter().map(|&i| self.vertices[i]).collect();
+        let normal = cross(&sub(points[1], points[0]), &sub(points[2], points[0]));
+        let drop = if normal.x.abs() >= normal.y.abs() && normal.x.abs() >= normal.z.abs() {
+            0
+        } else if normal.y.abs() >= normal.z.abs() {
+            1
+        } else {
+            2
+        };
+        let project = |p: &Point3D| -> (f64, f64) {
+            match drop {
+                0 => (p.y, p.z),
+                1 => (p.x, p.z),
+                _ => (p.x, p.y),
+            }
+        };
+        let mut polygon: Vec<usize> = (0..face.len()).collect();
+        let mut flat: Vec<(f64, f64)> = points.iter().map(project).collect();
+
+        // Make the polygon counter-clockwise in the projection.
+        let mut area = 0.0;
+        for i in 0..flat.len() {
+            let (x0, y0) = flat[i];
+            let (x1, y1) = flat[(i + 1) % flat.len()];
+            area += x0 * y1 - x1 * y0;
+        }
+        if area < 0.0 {
+            polygon.reverse();
+            flat.reverse();
+        }
+
+        let mut triangles = Vec::new();
+        let mut remaining: Vec<usize> = (0..flat.len()).collect();
+        while remaining.len() > 3 {
+            let mut ear_found = false;
+            for position in 0..remaining.len() {
+                let previous = remaining[(position + remaining.len() - 1) % remaining.len()];
+                let current = remaining[position];
+                let next = remaining[(position + 1) % remaining.len()];
+                let (a, b, c) = (flat[previous], flat[current], flat[next]);
+                let cross2 = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+                if cross2 <= 0.0 {
+                    continue; // reflex vertex
+                }
+                let contains = remaining.iter().any(|&other| {
+                    if other == previous || other == current || other == next {
+                        return false;
+                    }
+                    let p = flat[other];
+                    let d1 = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+                    let d2 = (c.0 - b.0) * (p.1 - b.1) - (c.1 - b.1) * (p.0 - b.0);
+                    let d3 = (a.0 - c.0) * (p.1 - c.1) - (a.1 - c.1) * (p.0 - c.0);
+                    d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0
+                });
+                if contains {
+                    continue;
+                }
+                triangles.push([
+                    face[polygon[previous]],
+                    face[polygon[current]],
+                    face[polygon[next]],
+                ]);
+                remaining.remove(position);
+                ear_found = true;
+                break;
+            }
+            if !ear_found {
+                // Degenerate polygon: fall back to a fan so the face is still
+                // covered.
+                for i in 1..remaining.len() - 1 {
+                    triangles.push([
+                        face[polygon[remaining[0]]],
+                        face[polygon[remaining[i]]],
+                        face[polygon[remaining[i + 1]]],
+                    ]);
+                }
+                remaining.clear();
+                break;
+            }
+        }
+        if remaining.len() == 3 {
+            triangles.push([
+                face[polygon[remaining[0]]],
+                face[polygon[remaining[1]]],
+                face[polygon[remaining[2]]],
+            ]);
+        }
+        triangles
+    }
+
     /// Merges vertices that occupy the same position, within `tolerance`.
     ///
     /// A glTF asset is usually *unwelded*: every triangle carries its own
@@ -438,7 +625,7 @@ impl Mesh {
 }
 
 /// Direct input physical measurement specifications.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeasurementSpec {
     pub height_mm: Interval<f64>,
     pub width_mm: Interval<f64>,
@@ -498,6 +685,285 @@ impl MeasurementSpec {
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// Self-intersection: broad phase (BVH) and narrow phase
+// ---------------------------------------------------------------------------
+
+/// A fan triangle of a face, with its face index and vertex indices.
+struct Tri {
+    points: [Point3D; 3],
+    idx: [usize; 3],
+    face: usize,
+    aabb: Aabb,
+}
+
+impl Tri {
+    fn shared_vertices(&self, other: &Tri) -> Vec<usize> {
+        self.idx
+            .iter()
+            .copied()
+            .filter(|index| other.idx.contains(index))
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Aabb {
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl Aabb {
+    fn of(points: &[Point3D; 3]) -> Aabb {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for point in points {
+            for (axis, value) in [point.x, point.y, point.z].into_iter().enumerate() {
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+        }
+        Aabb { min, max }
+    }
+
+    fn centre(&self) -> [f64; 3] {
+        [
+            (self.min[0] + self.max[0]) * 0.5,
+            (self.min[1] + self.max[1]) * 0.5,
+            (self.min[2] + self.max[2]) * 0.5,
+        ]
+    }
+
+    fn overlaps(&self, other: &Aabb, eps: f64) -> bool {
+        (0..3).all(|axis| {
+            self.min[axis] <= other.max[axis] + eps && other.min[axis] <= self.max[axis] + eps
+        })
+    }
+
+    fn union(&mut self, other: &Aabb) {
+        for axis in 0..3 {
+            self.min[axis] = self.min[axis].min(other.min[axis]);
+            self.max[axis] = self.max[axis].max(other.max[axis]);
+        }
+    }
+}
+
+struct BvhNode {
+    aabb: Aabb,
+    left: usize,
+    right: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Builds a bounding-volume hierarchy over the triangles, reordering `order`
+/// so each leaf is a contiguous run. `base` is the offset of `order[0]` in
+/// the full order vector.
+fn build_bvh(tris: &[Tri], order: &mut [usize], base: usize, nodes: &mut Vec<BvhNode>) -> usize {
+    let mut aabb = tris[order[0]].aabb;
+    for &index in order.iter().skip(1) {
+        aabb.union(&tris[index].aabb);
+    }
+    let node_index = nodes.len();
+    nodes.push(BvhNode {
+        aabb,
+        left: 0,
+        right: 0,
+        start: base,
+        end: base + order.len(),
+    });
+
+    const LEAF: usize = 8;
+    if order.len() <= LEAF {
+        return node_index;
+    }
+
+    // Split on the longest axis, at the median centroid.
+    let extent = [
+        aabb.max[0] - aabb.min[0],
+        aabb.max[1] - aabb.min[1],
+        aabb.max[2] - aabb.min[2],
+    ];
+    let axis = if extent[0] >= extent[1] && extent[0] >= extent[2] {
+        0
+    } else if extent[1] >= extent[2] {
+        1
+    } else {
+        2
+    };
+    let middle = order.len() / 2;
+    order.select_nth_unstable_by(middle, |&a, &b| {
+        tris[a].aabb.centre()[axis]
+            .partial_cmp(&tris[b].aabb.centre()[axis])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let (left_slice, right_slice) = order.split_at_mut(middle);
+    let left = build_bvh(tris, left_slice, base, nodes);
+    let right = build_bvh(tris, right_slice, base + middle, nodes);
+    nodes[node_index].left = left;
+    nodes[node_index].right = right;
+    node_index
+}
+
+/// Queries the hierarchy for triangles whose box overlaps `aabb`.
+fn query_bvh(
+    nodes: &[BvhNode],
+    order: &[usize],
+    tris: &[Tri],
+    node: usize,
+    aabb: &Aabb,
+    out: &mut Vec<usize>,
+) {
+    let current = &nodes[node];
+    if !current.aabb.overlaps(aabb, 1e-9) {
+        return;
+    }
+    if current.left == 0 && current.right == 0 {
+        for &index in &order[current.start..current.end] {
+            if tris[index].aabb.overlaps(aabb, 1e-9) {
+                out.push(index);
+            }
+        }
+        return;
+    }
+    query_bvh(nodes, order, tris, current.left, aabb, out);
+    query_bvh(nodes, order, tris, current.right, aabb, out);
+}
+
+/// Whether a segment crosses a triangle (Möller–Trumbore, clipped to the
+/// segment and slightly widened by `eps` so a shared edge is not missed).
+fn segment_triangle(p0: Point3D, p1: Point3D, tri: &[Point3D; 3], eps: f64) -> bool {
+    let dir = Point3D::new(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+    let edge1 = Point3D::new(
+        tri[1].x - tri[0].x,
+        tri[1].y - tri[0].y,
+        tri[1].z - tri[0].z,
+    );
+    let edge2 = Point3D::new(
+        tri[2].x - tri[0].x,
+        tri[2].y - tri[0].y,
+        tri[2].z - tri[0].z,
+    );
+    let h = dir.cross(&edge2);
+    let det = edge1.dot(&h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = Point3D::new(p0.x - tri[0].x, p0.y - tri[0].y, p0.z - tri[0].z);
+    let u = inv * s.dot(&h);
+    if u < -eps || u > 1.0 + eps {
+        return false;
+    }
+    let q = s.cross(&edge1);
+    let v = inv * dir.dot(&q);
+    if v < -eps || u + v > 1.0 + eps {
+        return false;
+    }
+    let t = inv * edge2.dot(&q);
+    t >= -eps && t <= 1.0 + eps
+}
+
+/// Two triangles intersect if an edge of either crosses the other, or if they
+/// are coplanar and overlap in the plane.
+///
+/// When the triangles share a single vertex, the edges that touch it are
+/// skipped — they meet there by construction — and only the opposite edges can
+/// prove a crossing. The coplanar test is used only when they share nothing: a
+/// coplanar pair that shares a vertex overlaps at that vertex by definition.
+fn triangles_intersect(a: &Tri, b: &Tri, shared: Option<usize>, eps: f64) -> bool {
+    for i in 0..3 {
+        let (p, q) = (i, (i + 1) % 3);
+        if Some(a.idx[p]) == shared || Some(a.idx[q]) == shared {
+            continue;
+        }
+        if segment_triangle(a.points[p], a.points[q], &b.points, eps) {
+            return true;
+        }
+    }
+    for i in 0..3 {
+        let (p, q) = (i, (i + 1) % 3);
+        if Some(b.idx[p]) == shared || Some(b.idx[q]) == shared {
+            continue;
+        }
+        if segment_triangle(b.points[p], b.points[q], &a.points, eps) {
+            return true;
+        }
+    }
+    if shared.is_none() {
+        return coplanar_overlap(&a.points, &b.points, eps);
+    }
+    false
+}
+
+/// Separating-axis overlap of two triangles that lie in the same plane.
+fn coplanar_overlap(a: &[Point3D; 3], b: &[Point3D; 3], eps: f64) -> bool {
+    let normal = cross(&sub(a[1], a[0]), &sub(a[2], a[0]));
+    let length = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+    if length < 1e-12 {
+        return false;
+    }
+    let normal = Point3D::new(normal.x / length, normal.y / length, normal.z / length);
+    for vertex in b {
+        if sub(*vertex, a[0]).dot(&normal).abs() > eps.max(1e-9) {
+            return false;
+        }
+    }
+    // Drop the axis of the largest normal component to get a 2D projection.
+    let drop = if normal.x.abs() >= normal.y.abs() && normal.x.abs() >= normal.z.abs() {
+        0
+    } else if normal.y.abs() >= normal.z.abs() {
+        1
+    } else {
+        2
+    };
+    let project = |p: &Point3D| -> (f64, f64) {
+        match drop {
+            0 => (p.y, p.z),
+            1 => (p.x, p.z),
+            _ => (p.x, p.y),
+        }
+    };
+    let ta: Vec<(f64, f64)> = a.iter().map(project).collect();
+    let tb: Vec<(f64, f64)> = b.iter().map(project).collect();
+    for polygon in [&ta, &tb] {
+        for i in 0..3 {
+            let (x0, y0) = polygon[i];
+            let (x1, y1) = polygon[(i + 1) % 3];
+            let (ax, ay) = (-(y1 - y0), x1 - x0);
+            let project_axis = |p: &(f64, f64)| p.0 * ax + p.1 * ay;
+            let (a_min, a_max) = ta
+                .iter()
+                .map(project_axis)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            let (b_min, b_max) = tb
+                .iter()
+                .map(project_axis)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            if a_max < b_min - eps || b_max < a_min - eps {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn sub(a: Point3D, b: Point3D) -> Point3D {
+    Point3D::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn cross(a: &Point3D, b: &Point3D) -> Point3D {
+    Point3D::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
 }
 
 #[cfg(test)]
@@ -715,6 +1181,85 @@ mod tests {
         let _ = HashMap::<u8, u8>::new();
         mesh.vertices.clear();
         assert!(mesh.welded(1e-6).faces.is_empty());
+    }
+
+    #[test]
+    fn a_cube_with_a_vertex_pushed_through_the_far_side_intersects_itself() {
+        // Still 8 vertices, 12 edges, 6 faces, chi = 2, watertight and
+        // consistently wound: only the geometry has gone through itself.
+        let mut mesh = cube();
+        mesh.vertices[0] = Point3D::new(12.0, 8.0, 8.0);
+        assert_eq!(mesh.euler_characteristic().0, 2);
+        assert!(mesh.verify_manifold_and_no_flaps().is_ok());
+        assert!(
+            mesh.first_self_intersection().is_some(),
+            "the spike must cross the far faces"
+        );
+    }
+
+    #[test]
+    fn a_closed_cube_does_not_intersect_itself() {
+        let cube = cube();
+        assert_eq!(cube.first_self_intersection(), None);
+        assert!(!cube.has_self_intersection());
+    }
+
+    #[test]
+    fn two_interpenetrating_boxes_are_caught() {
+        // A unit box and a copy shifted half a unit: the faces of one pass
+        // through the other, though each box is a clean closed surface.
+        let mut mesh = cube();
+        let base = mesh.vertices.len();
+        let shifted = cube()
+            .vertices
+            .into_iter()
+            .map(|v| Point3D::new(v.x + 5.0, v.y + 5.0, v.z + 5.0));
+        mesh.vertices.extend(shifted);
+        mesh.faces.extend(
+            cube()
+                .faces
+                .into_iter()
+                .map(|face| face.into_iter().map(|i| i + base).collect()),
+        );
+        assert!(
+            mesh.first_self_intersection().is_some(),
+            "the two boxes must be reported as intersecting"
+        );
+    }
+
+    #[test]
+    fn two_separate_boxes_do_not_intersect() {
+        let mut mesh = cube();
+        let base = mesh.vertices.len();
+        let shifted = cube()
+            .vertices
+            .into_iter()
+            .map(|v| Point3D::new(v.x + 100.0, v.y, v.z));
+        mesh.vertices.extend(shifted);
+        mesh.faces.extend(
+            cube()
+                .faces
+                .into_iter()
+                .map(|face| face.into_iter().map(|i| i + base).collect()),
+        );
+        assert_eq!(mesh.first_self_intersection(), None);
+    }
+
+    #[test]
+    fn two_crossing_triangles_are_caught() {
+        // Two triangles in the same plane with no shared vertex that overlap.
+        let crossing = Mesh {
+            vertices: vec![
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(10.0, 10.0, 0.0),
+                Point3D::new(0.0, 10.0, 0.0),
+                Point3D::new(10.0, 0.0, 0.0),
+                Point3D::new(5.0, -5.0, 0.0),
+                Point3D::new(5.0, 5.0, 0.0),
+            ],
+            faces: vec![vec![0, 1, 2], vec![3, 4, 5]],
+        };
+        assert!(crossing.has_self_intersection());
     }
 
     #[test]

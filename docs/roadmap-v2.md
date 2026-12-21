@@ -5,6 +5,19 @@ certifies an asset the way an inspection body does: an exact verdict on what
 can be decided exactly, an honest statistical statement on what cannot, and a
 receipt a third party can check.
 
+## Status (v0.5)
+
+Phase 1 and the first two statistical fixes have landed:
+
+| Item | Status |
+| --- | --- |
+| D3 self-intersection | **done** — BVH + edge/triangle + coplanar SAT, ear-clipped faces; caught a degenerate pole ring in the sphere and a concave fan in the star badge |
+| S2 mesh-dependent deformation | **done** — linear-blend skinning by inverse-square distance |
+| Ed25519 signature | **done** — real signature over metadata + claims, verified against the named signer |
+| Spec hash | **done** — the certificate carries the SHA-256 of the spec + reference silhouettes |
+| S3 exchangeability | documented + a coverage experiment; the calibration set itself is still the toy set |
+| D4 wall thickness, D1 genus/shells, S1 cameras, D6 GWN volume, per-part Merkle | open |
+
 ## Where we are
 
 | Layer | Today |

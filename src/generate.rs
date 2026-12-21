@@ -233,10 +233,14 @@ pub fn loft(rings: &[(f64, Vec<(f64, f64)>)]) -> Mesh {
 /// A surface of revolution: a profile of `(radius, y)` revolved around the
 /// vertical axis. A radius of zero is a pole.
 fn lathe(profile: &[(f64, f64)], segments: usize) -> Vec<(f64, Vec<(f64, f64)>)> {
+    // A radius that is zero up to floating-point noise is a pole, not a ring
+    // of coincident points: sin(pi) is 3.7e-14, and a 24-vertex ring of points
+    // that all sit on the axis self-intersects.
+    const POLE: f64 = 1e-9;
     profile
         .iter()
         .map(|(radius, y)| {
-            if *radius <= 0.0 {
+            if *radius <= POLE {
                 (*y, vec![(0.0, 0.0)])
             } else {
                 (*y, circle(*radius, segments))

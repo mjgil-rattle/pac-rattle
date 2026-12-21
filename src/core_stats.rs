@@ -1,8 +1,9 @@
 //! Core probabilistic types, measure-theoretic primitives, and verified PRNG.
+use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 
 /// Represents an interval bound [min, max] for deterministic measurement specifications.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Interval<T> {
     pub min: T,
     pub max: T,

@@ -406,7 +406,13 @@ fn verify_rejects_each_violated_claim_even_with_a_valid_signature() {
     for (label, mutate, expected) in cases {
         let mut claims = healthy_claims();
         mutate(&mut claims);
-        let certificate = PrattCertificate::generate("Forged_Asset", "SHA256_1", claims);
+        let certificate = PrattCertificate::generate(
+            &pac_rattle::crypto_cert::IssuerKey::development(),
+            "Forged_Asset",
+            "SHA256_1",
+            "SHA256_spec",
+            claims,
+        );
         assert!(
             certificate.verify_signature(),
             "{} must be properly signed",

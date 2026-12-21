@@ -47,7 +47,7 @@ fn a_compliant_asset_is_certified_with_the_expected_claims() {
 fn the_certificate_records_the_evaluator_and_the_asset_name() {
     let certificate = certify(&humanoid_mesh()).unwrap();
     assert_eq!(certificate.metadata.asset_name, "Paladin_Hero_01");
-    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V4.0");
+    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V5.0");
     assert!(certificate.metadata.hash_sha256.starts_with("SHA256_"));
     assert_eq!(certificate.metadata.hash_sha256.len(), 7 + 64);
     assert!(certificate.metadata.timestamp > 0);
@@ -360,6 +360,24 @@ fn a_flap_is_rejected_even_though_its_euler_characteristic_is_two() {
     let error = certify(&mesh).unwrap_err();
     assert!(
         error.contains("Non-manifold edge"),
+        "unexpected rejection reason: {}",
+        error
+    );
+}
+
+#[test]
+fn a_self_intersecting_asset_is_rejected() {
+    // A cube with one vertex pushed through the far side: still watertight,
+    // consistently wound and chi = 2, so only the self-intersection contract
+    // can catch it.
+    let mut mesh = solid_box();
+    mesh.vertices[0] = Point3D::new(300.0, 200.0, 200.0);
+    assert_eq!(mesh.euler_characteristic().0, 2);
+    assert!(mesh.verify_manifold_and_no_flaps().is_ok());
+
+    let error = certify(&mesh).unwrap_err();
+    assert!(
+        error.contains("Self-intersection"),
         "unexpected rejection reason: {}",
         error
     );

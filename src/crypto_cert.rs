@@ -1,5 +1,7 @@
 //! Cryptographic .pratt verification certificate generation, hashing, and signature validation.
-use crate::geom_mesh::Mesh;
+use crate::geom_mesh::{MeasurementSpec, Mesh};
+use crate::projection::Silhouette;
+use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -11,6 +13,10 @@ pub struct PrattMetadata {
     pub hash_sha256: String,
     pub timestamp: u64,
     pub evaluator_id: String,
+    /// The hex Ed25519 public key of the issuer that signed the claims.
+    pub signer: String,
+    /// The SHA-256 of the specification the asset was certified against.
+    pub spec_hash: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -45,8 +51,61 @@ pub struct PrattCertificate {
     pub signature: String, // Mock-verified Ed25519 cryptographic signature string
 }
 
+/// The Ed25519 key that signs certificates.
+#[derive(Clone)]
+pub struct IssuerKey {
+    key: ed25519_dalek::SigningKey,
+}
+
+impl IssuerKey {
+    /// Builds a key from a 32-byte seed.
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        Self {
+            key: ed25519_dalek::SigningKey::from_bytes(&seed),
+        }
+    }
+
+    /// The key the reference pipelines sign with. It is public and published
+    /// on purpose: it makes a certificate *self-consistent* (tampering is
+    /// detected), not *trusted*. A deployment replaces it with its own key.
+    pub fn development() -> Self {
+        Self::from_seed(*b"pac-rattle-development-key-00001")
+    }
+
+    /// The hex public key the certificate carries.
+    pub fn public_key_hex(&self) -> String {
+        hex_encode(self.key.verifying_key().as_bytes())
+    }
+
+    fn sign(&self, message: &[u8]) -> String {
+        hex_encode(&self.key.sign(message).to_bytes())
+    }
+}
+
+/// The SHA-256 of a specification: its measurement window and reference
+/// outlines. A certificate records it so a reader knows which spec the asset
+/// was held to.
+pub fn spec_hash(spec: &MeasurementSpec, silhouettes: &[Silhouette]) -> String {
+    #[derive(Serialize)]
+    struct SpecDigest<'a> {
+        spec: &'a MeasurementSpec,
+        silhouettes: &'a [Silhouette],
+    }
+    let digest = SpecDigest { spec, silhouettes };
+    let bytes = serde_json::to_vec(&digest).unwrap_or_default();
+    let hash = Sha256::digest(&bytes);
+    format!("SHA256_{}", hex_encode(&hash))
+}
+
 impl PrattCertificate {
-    pub fn generate(asset_name: &str, mesh_hash: &str, claims: VerificationClaims) -> Self {
+    /// Signs a certificate with `issuer` over its metadata and claims.
+    pub fn generate(
+        issuer: &IssuerKey,
+        asset_name: &str,
+        mesh_hash: &str,
+        spec_hash: &str,
+        claims: VerificationClaims,
+    ) -> Self {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -55,28 +114,70 @@ impl PrattCertificate {
             asset_name: asset_name.to_string(),
             hash_sha256: mesh_hash.to_string(),
             timestamp,
-            evaluator_id: "PAC_RATTLE_AN_TT_V4.0".to_string(),
+            evaluator_id: "PAC_RATTLE_AN_TT_V5.0".to_string(),
+            signer: issuer.public_key_hex(),
+            spec_hash: spec_hash.to_string(),
         };
-        // Simulated cryptographic signing of metadata + claims payload
-        let payload = format!("{:?}|{:?}", metadata, claims);
-        let signature = format!("ED25519_SIG_{:x}", murmur_hash3_64(payload.as_bytes()));
-        Self {
+        let mut certificate = Self {
             metadata,
             claims,
-            signature,
-        }
+            signature: String::new(),
+        };
+        let payload = certificate.payload();
+        certificate.signature = issuer.sign(&payload);
+        certificate
     }
 
+    /// The bytes the signature covers: the metadata and the claims, as JSON.
+    fn payload(&self) -> Vec<u8> {
+        serde_json::to_vec(&(&self.metadata, &self.claims)).unwrap_or_default()
+    }
+
+    /// Verifies the Ed25519 signature against the public key the certificate
+    /// names. Both the key and the signature must decode, and the signature
+    /// must be strict (ed25519-dalek rejects small-order keys).
     pub fn verify_signature(&self) -> bool {
-        let payload = format!("{:?}|{:?}", self.metadata, self.claims);
-        let expected_sig = format!("ED25519_SIG_{:x}", murmur_hash3_64(payload.as_bytes()));
-        self.signature == expected_sig
+        let Some(public) = hex_decode(&self.metadata.signer) else {
+            return false;
+        };
+        let Ok(public) = <[u8; 32]>::try_from(public.as_slice()) else {
+            return false;
+        };
+        let Ok(verifying) = VerifyingKey::from_bytes(&public) else {
+            return false;
+        };
+        let Some(signature_bytes) = hex_decode(&self.signature) else {
+            return false;
+        };
+        let Ok(signature_bytes) = <[u8; 64]>::try_from(signature_bytes.as_slice()) else {
+            return false;
+        };
+        let signature = Signature::from_bytes(&signature_bytes);
+        verifying.verify_strict(&self.payload(), &signature).is_ok()
     }
 
     /// Serializes the certificate to the JSON payload carried by a `.pratt` file.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{:02x}", byte);
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 /// The SHA-256 of a mesh's geometry.
@@ -109,15 +210,6 @@ pub fn mesh_content_hash(mesh: &Mesh) -> String {
     out
 }
 
-fn murmur_hash3_64(data: &[u8]) -> u64 {
-    let mut h: u64 = 0x123456789abcdef0;
-    for &b in data {
-        h = h.wrapping_add(b as u64).wrapping_mul(0xc6a4a7935bd1e995);
-        h ^= h >> 47;
-    }
-    h
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,22 +235,40 @@ mod tests {
 
     #[test]
     fn generated_certificates_verify_their_signature() {
-        let cert = PrattCertificate::generate("Paladin_Hero_01", "SHA256_36", claims());
+        let cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
         assert!(cert.verify_signature());
-        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V4.0");
+        assert_eq!(cert.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V5.0");
         assert_eq!(cert.metadata.asset_name, "Paladin_Hero_01");
     }
 
     #[test]
     fn tampered_claims_break_the_signature() {
-        let mut cert = PrattCertificate::generate("Paladin_Hero_01", "SHA256_36", claims());
+        let mut cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
         cert.claims.height_mm = 1.0;
         assert!(!cert.verify_signature());
     }
 
     #[test]
     fn certificate_round_trips_through_json() {
-        let cert = PrattCertificate::generate("Paladin_Hero_01", "SHA256_36", claims());
+        let cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
         let json = cert.to_json().unwrap();
         let parsed: PrattCertificate = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.metadata.asset_name, cert.metadata.asset_name);
@@ -219,8 +329,82 @@ mod tests {
     }
 
     #[test]
-    fn hash_is_stable_for_equal_payloads() {
-        assert_eq!(murmur_hash3_64(b"pac"), murmur_hash3_64(b"pac"));
-        assert_ne!(murmur_hash3_64(b"pac"), murmur_hash3_64(b"rac"));
+    fn the_signature_is_an_ed25519_signature_from_the_named_signer() {
+        let cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
+        assert_eq!(cert.signature.len(), 128, "64-byte signature, hex");
+        assert_eq!(cert.metadata.signer.len(), 64, "32-byte public key, hex");
+        assert!(cert.verify_signature());
+    }
+
+    #[test]
+    fn a_signature_does_not_verify_against_another_signer() {
+        let first = IssuerKey::from_seed([1u8; 32]);
+        let second = IssuerKey::from_seed([2u8; 32]);
+        let mut cert = PrattCertificate::generate(
+            &first,
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
+        assert!(cert.verify_signature());
+        // Swap the named signer for a different key: the signature no longer
+        // verifies.
+        cert.metadata.signer = second.public_key_hex();
+        assert!(!cert.verify_signature());
+    }
+
+    #[test]
+    fn tampering_with_the_metadata_breaks_the_signature() {
+        let mut cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
+        cert.metadata.asset_name = "Someone_Else".to_string();
+        assert!(!cert.verify_signature());
+
+        let mut cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
+        cert.metadata.spec_hash = "SHA256_other".to_string();
+        assert!(!cert.verify_signature());
+    }
+
+    #[test]
+    fn the_spec_hash_changes_with_the_specification() {
+        use crate::core_stats::Interval;
+        use crate::projection::{CameraView, Silhouette};
+        let silhouette = Silhouette {
+            camera: CameraView::front(),
+            boundary_points: vec![(0.0, 0.0), (10.0, 10.0)],
+        };
+        let spec = MeasurementSpec {
+            height_mm: Interval::new(9.0, 11.0),
+            width_mm: Interval::new(9.0, 11.0),
+            depth_mm: Interval::new(9.0, 11.0),
+            min_volumetric_ratio: 0.5,
+        };
+        let first = spec_hash(&spec, std::slice::from_ref(&silhouette));
+        assert!(first.starts_with("SHA256_"));
+        assert_eq!(first, spec_hash(&spec, std::slice::from_ref(&silhouette)));
+
+        let wider = MeasurementSpec {
+            height_mm: Interval::new(8.0, 12.0),
+            ..spec.clone()
+        };
+        assert_ne!(first, spec_hash(&wider, std::slice::from_ref(&silhouette)));
     }
 }

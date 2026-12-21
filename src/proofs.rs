@@ -60,6 +60,13 @@ impl PacVerifier {
 }
 
 /// Calibration data for split-conformal prediction.
+///
+/// The guarantee is finite-sample and distribution-free **under
+/// exchangeability**: the calibration nonconformity scores and the score of the
+/// asset under audit must be drawn from the same distribution (Vovk et al.;
+/// Angelopoulos & Bates, arXiv:2107.07511). A hand-picked set of residuals
+/// does not give the coverage it appears to; the set has to come from the same
+/// population as the asset being scored.
 #[derive(Debug)]
 pub struct ConformalCalibrator {
     calibration_scores: Vec<f64>,

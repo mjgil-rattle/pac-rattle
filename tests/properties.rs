@@ -213,6 +213,33 @@ fn the_conformal_quantile_is_monotone_in_alpha() {
 }
 
 #[test]
+fn split_conformal_coverage_matches_the_guarantee() {
+    // Exchangeable draws: the calibration residuals and the test residual come
+    // from the same distribution. The finite-sample guarantee says the test
+    // residual falls inside the interval at least 1 - alpha of the time.
+    let alpha = 0.10;
+    let mut rng = VerifiedRng::new(20261221);
+    let trials = 4000;
+    let mut covered = 0;
+    for _ in 0..trials {
+        let calibration: Vec<f64> = (0..49).map(|_| rng.sample_range(0.0, 1.0)).collect();
+        let test = rng.sample_range(0.0, 1.0);
+        let calibrator = ConformalCalibrator::new(calibration);
+        let quantile = calibrator.compute_quantile(alpha).unwrap();
+        if test <= quantile {
+            covered += 1;
+        }
+    }
+    let coverage = covered as f64 / trials as f64;
+    assert!(
+        coverage >= 1.0 - alpha - 0.03,
+        "empirical coverage {:.3} is below the {:.2} the guarantee promises",
+        coverage,
+        1.0 - alpha
+    );
+}
+
+#[test]
 fn the_conformal_interval_is_centred_on_the_score_and_scales_with_the_quantile() {
     let calibrator = ConformalCalibrator::new(vec![0.1, 0.2, 0.3, 0.4, 0.5]);
     let (lower, upper) = calibrator.predict_interval(0.4, 0.5).unwrap();

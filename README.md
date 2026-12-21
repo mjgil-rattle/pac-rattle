@@ -115,7 +115,7 @@ pac-rattle-verify verify paladin.pratt
 | Command | Effect |
 | --- | --- |
 | `generate-sample <mesh.json>` | Writes a genus-0, watertight humanoid mesh that satisfies the default measurement spec. |
-| `audit <mesh> <out.pratt>` | Runs the seven audits; writes a signed certificate, or exits non-zero without writing one. |
+| `audit <mesh> <out.pratt>` | Runs the eight audits; writes a signed certificate, or exits non-zero without writing one. |
 | `inspect <file.pratt>` | Prints the asset metadata, the measured dimensions, and the `(ε, δ, α)` bounds each claim was proven under. |
 | `verify <file.pratt>` | Checks the certificate signature and each claim: topology, manifoldness, projection error, deformation strain, and the conformal aesthetic lower bound. |
 
@@ -266,7 +266,7 @@ deterministic contracts asks whether a body is solid.
   
 ## Verification pipeline
 
-The pipeline in `src/orchestrator.rs` runs seven audits in order and refuses to
+The pipeline in `src/orchestrator.rs` runs eight audits in order and refuses to
 issue a certificate if any of them fails:
 
 1. **Topology** — `chi = V - E + F` must be exactly `2` (genus-0 sphere topology).
@@ -274,21 +274,28 @@ issue a certificate if any of them fails:
    exactly two faces, every edge must be traversed once in each direction, the
    faces around each vertex must form a single cycle, and the surface must be a
    single connected component.
-3. **Measurements** — height, width and depth must fall inside the supplied
+3. **Self-intersection** — no two non-adjacent triangles may cross. A watertight,
+   orientable, genus-0 surface can still pass through itself; this is the global
+   check the local ones cannot make. Faces are triangulated properly (ear
+   clipping for concave polygons), and a crossing that involves a shared vertex
+   is still detected through the opposite edges.
+4. **Measurements** — height, width and depth must fall inside the supplied
    `Interval<f64>` tolerances.
-4. **Volumetric integrity** — the enclosed volume of the mesh must fill at
+5. **Volumetric integrity** — the enclosed volume of the mesh must fill at
    least `min_volumetric_ratio` of its bounding box.
-5. **Cross-view projection** — mean silhouette deviation against the reference
+6. **Cross-view projection** — mean silhouette deviation against the reference
    views must satisfy the Azuma–McDiarmid failure bound for `ε`, `δ`.
-6. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
+7. **Pose deformability** — over `P` sampled poses, the empirical strain-failure
    rate must not exceed `δ`, *and* no single pose may exceed the L-infinity
-   peak ceiling.
-7. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
+   peak ceiling. The strain is linear-blend skinning: each vertex blends the
+   bones' rotations by inverse-square distance, so the strain depends on where
+   the mesh is, not only on the pose.
+8. **Aesthetic appeal** — the conformal lower bound must clear the threshold, and
    the Bradley–Terry win probability is reported with its Hoeffding margin.
 
-Contracts 1, 2, 3 and 4 are deterministic: they hold for every input or the
-certificate is not issued. Contracts 5, 6 and 7 are statistical: they hold with
-probability `1 - δ`.
+Contracts 1–5 are deterministic: they hold for every input or the certificate
+is not issued. Contracts 6–8 are statistical: they hold with probability
+`1 - δ`.
 
 ## Reconciliation with the source design
 
@@ -378,9 +385,12 @@ messages) is unchanged.
   asset against the *reference* silhouettes; the sampled viewpoints are not yet
   used to perturb the reference view. This is carried over from the source
   design and is the natural next place to extend the audit.
-* The certificate signature is a deterministic MurmurHash3-64 digest over the
-  metadata and claims payload, standing in for the Ed25519 signing the design
-  describes.
+* The certificate carries a real Ed25519 signature over its metadata and claims
+  (with the SHA-256 of the specification it was certified against), and a
+  verifier checks it against the public key the certificate names. The
+  reference pipeline signs with a published development key: that makes a
+  certificate *self-consistent* — tampering is detected — not *trusted*. A
+  deployment replaces the key with its own.
 * The volumetric ratio is a property of the *shape*, not of the mesh, so the
   seventh contract's floor has to be calibrated per asset class. A solid block
   fills 1.00 of its bounding box, a hollow one 0.70, a sphere 0.49 and the
@@ -390,11 +400,9 @@ messages) is unchanged.
   specification that states the expected shape. See
   [`docs/structure-gallery.md`](docs/structure-gallery.md).
 * `rand` is a PCG-style generator, not a formally verified one.
-* `compute_deformation_strain` averages a strain factor over the mesh's edges,
-  but that factor depends only on the skeleton's joint rotations — not on
-  where the vertices are. The deformation audit therefore measures the pose
-  distribution rather than the mesh's response to it. It is a model of the
-  contract, not a skinning solver.
+* `compute_deformation_strain` is linear-blend skinning with inverse-square
+  weights: it depends on where the vertices are, but it is a deformation model,
+  not elastic simulation.
 * A glTF asset is usually *unwelded*: every triangle carries its own copy of
   each corner. The topology contracts are statements about the surface, so
   the loader welds vertices that share a position before they are asked.

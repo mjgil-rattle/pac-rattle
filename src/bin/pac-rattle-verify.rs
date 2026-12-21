@@ -255,6 +255,8 @@ fn run_inspect(path_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("Evaluator ID:   {}", cert.metadata.evaluator_id);
     println!("Timestamp:      {}", cert.metadata.timestamp);
     println!("Signature:      {}", cert.signature);
+    println!("Signer:         {}", cert.metadata.signer);
+    println!("Spec Hash:      {}", cert.metadata.spec_hash);
     println!("---------------------------------------------------------");
     println!("Claims:");
     println!(

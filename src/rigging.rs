@@ -96,30 +96,73 @@ pub fn sample_natural_pose(skeleton: &Skeleton) -> Rand<Skeleton> {
     })
 }
 
-/// Computes localized mesh deformation strain under a posed skeleton.
+/// Computes the mesh's deformation strain under a posed skeleton, by linear
+/// blend skinning.
+///
+/// Every vertex takes a share of each bone's rotation, weighted by the inverse
+/// square of its distance to that bone's rest position; the edge strain is the
+/// change in its length relative to the rest length. The strain therefore
+/// depends on **where the mesh is**, not only on the pose: a mesh whose
+/// vertices sit near a rotating joint stretches more than one that does not.
 pub fn compute_deformation_strain(mesh: &Mesh, rest_skel: &Skeleton, posed_skel: &Skeleton) -> f64 {
-    // Computes vertex displacement variance and edge strain ratio
+    if rest_skel.bones.len() != posed_skel.bones.len() {
+        return 0.0;
+    }
+
+    // The rest pose is the identity: return exactly zero rather than the
+    // rounding noise of a weighted average of identical points.
+    if posed_skel
+        .bones
+        .iter()
+        .all(|bone| bone.current_rotation == [0.0; 3])
+    {
+        return 0.0;
+    }
+
+    // Skin every vertex once: rotation about the bone's rest position, blended
+    // by inverse-square distance.
+    let mut posed_positions = Vec::with_capacity(mesh.vertices.len());
+    for vertex in &mesh.vertices {
+        let mut accumulated = Point3D::new(0.0, 0.0, 0.0);
+        let mut weight_sum = 0.0;
+        for (bone_rest, bone_posed) in rest_skel.bones.iter().zip(posed_skel.bones.iter()) {
+            let distance = vertex.dist(&bone_rest.rest_position);
+            let weight = 1.0 / (distance * distance + 1e-6);
+            let rotated = rotate_about(
+                vertex,
+                &bone_rest.rest_position,
+                bone_posed.current_rotation,
+            );
+            accumulated = Point3D::new(
+                accumulated.x + weight * rotated.x,
+                accumulated.y + weight * rotated.y,
+                accumulated.z + weight * rotated.z,
+            );
+            weight_sum += weight;
+        }
+        posed_positions.push(if weight_sum > 0.0 {
+            Point3D::new(
+                accumulated.x / weight_sum,
+                accumulated.y / weight_sum,
+                accumulated.z / weight_sum,
+            )
+        } else {
+            *vertex
+        });
+    }
+
+    // Strain is the relative change in each edge's length.
     let mut total_strain = 0.0;
     let mut edge_count = 0;
     for face in &mesh.faces {
         let len = face.len();
         for i in 0..len {
-            let v1_idx = face[i];
-            let v2_idx = face[(i + 1) % len];
-            let p1_rest = mesh.vertices[v1_idx];
-            let p2_rest = mesh.vertices[v2_idx];
-            let rest_len = p1_rest.dist(&p2_rest);
-            if rest_len > 1e-5 {
-                // Approximate linear blend skinning distortion
-                let mut strain_factor = 1.0;
-                for (b_rest, b_posed) in rest_skel.bones.iter().zip(posed_skel.bones.iter()) {
-                    let rot_diff = (b_rest.current_rotation[0] - b_posed.current_rotation[0]).abs()
-                        + (b_rest.current_rotation[1] - b_posed.current_rotation[1]).abs();
-                    if rot_diff > 0.1 {
-                        strain_factor += rot_diff * 0.05;
-                    }
-                }
-                total_strain += (strain_factor - 1.0).abs();
+            let a = face[i];
+            let b = face[(i + 1) % len];
+            let rest_length = mesh.vertices[a].dist(&mesh.vertices[b]);
+            if rest_length > 1e-5 {
+                let posed_length = posed_positions[a].dist(&posed_positions[b]);
+                total_strain += (posed_length / rest_length - 1.0).abs();
                 edge_count += 1;
             }
         }
@@ -129,6 +172,24 @@ pub fn compute_deformation_strain(mesh: &Mesh, rest_skel: &Skeleton, posed_skel:
     } else {
         total_strain / (edge_count as f64)
     }
+}
+
+/// Rotates a point about `pivot` by the Euler angles `[x, y, z]`, applied in
+/// that order.
+fn rotate_about(point: &Point3D, pivot: &Point3D, rotation: [f64; 3]) -> Point3D {
+    let (dx, dy, dz) = (point.x - pivot.x, point.y - pivot.y, point.z - pivot.z);
+    let (sx, cx) = rotation[0].sin_cos();
+    let (sy, cy) = rotation[1].sin_cos();
+    let (sz, cz) = rotation[2].sin_cos();
+
+    // Rx
+    let (y1, z1) = (dy * cx - dz * sx, dy * sx + dz * cx);
+    // Ry
+    let (x2, z2) = (dx * cy + z1 * sy, -dx * sy + z1 * cy);
+    // Rz
+    let (x3, y3) = (x2 * cz - y1 * sz, x2 * sz + y1 * cz);
+
+    Point3D::new(pivot.x + x3, pivot.y + y3, pivot.z + z2)
 }
 
 /// Verifies character deformability across N random natural poses.

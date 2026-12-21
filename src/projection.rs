@@ -1,8 +1,9 @@
 //! Multi-view camera projection, silhouette consistency auditing, and Hausdorff statistical distance.
 use crate::core_stats::{Sample, VerifiedRng};
 use crate::geom_mesh::{Mesh, Point3D};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CameraView {
     pub direction: [f64; 3],
     pub up: [f64; 3],
@@ -68,6 +69,7 @@ impl CameraView {
 }
 
 /// Simulated reference silhouette derived from ground truth or input views.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Silhouette {
     pub camera: CameraView,
     pub boundary_points: Vec<(f64, f64)>,

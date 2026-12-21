@@ -56,8 +56,10 @@ any library rule.
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
 | `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
 | `src/import.rs` | Import layer: format detection, per-part welding, and notes about what the import did. |
+| `src/generate.rs` | Ten procedural designs written against the contracts. |
 | `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |
 | `examples/glb_survey.rs` | Surveys a corpus of real `.glb` assets against the contracts. |
+| `examples/from_scratch.rs` | Certifies the ten procedural designs end to end. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
@@ -170,6 +172,20 @@ are genus-0 on their own. Welding matters: a glTF exporter leaves every
 triangle with its own copy of each corner, and without it the Euler
 characteristic measures the vertex layout rather than the shape. The write-up
 is in [`docs/glb-corpus-survey.md`](docs/glb-corpus-survey.md).
+
+## Ten assets from scratch
+
+`src/generate.rs` holds ten procedural designs — a sphere, a capsule, a barrel,
+a vase, a teardrop, a hexagonal prism, an obelisk, a pyramid, a star badge and
+a gem — each built from a handful of numbers and certified against the
+specification those same numbers declare:
+
+```bash
+cargo run --release --example from_scratch
+```
+
+All ten are certified. [`docs/from-scratch.md`](docs/from-scratch.md) shows
+how the ring-stack lofting works and what each design declares.
 
 ## Structure gallery
 

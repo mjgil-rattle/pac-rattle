@@ -12,6 +12,7 @@
 pub mod appeal;
 pub mod core_stats;
 pub mod crypto_cert;
+pub mod generate;
 pub mod geom_mesh;
 pub mod gltf;
 pub mod import;

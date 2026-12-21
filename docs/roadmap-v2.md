@@ -23,7 +23,11 @@ Phase 1 and the first two statistical fixes have landed:
 | Spec file | **done** — `spec::Spec`, a JSON contract hashed into the certificate; `audit <mesh> <out> [spec.json]` |
 | Spec hash | **done** — the certificate carries the SHA-256 of the spec + reference silhouettes |
 | Per-part Merkle root | **done (partial)** — `merkle_root` over per-part hashes, printed by the CLI for multi-part models |
-| S3 real preference data, Phase 4 (MCP, Draco/meshopt) | open |
+| OBJ / STL import | **done** — the formats Bob loads; binary and ASCII STL, OBJ with all face index forms |
+| MCP server | **done** — `pac-rattle-mcp`: audit, verify, inspect over stdio JSON-RPC |
+| Draco / meshopt decoders | open — the 222 corpus files that need a codec |
+| S3 real preference data | open — needs a real tournament/calibration set |
+| Phase 5 research | open — adaptive-generation soundness, one combined confidence statement, human-correlated perceptual metrics, certifying a 3D field |
 
 ## Where we are
 

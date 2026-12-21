@@ -73,6 +73,18 @@ impl Mesh {
         true
     }
 
+    /// Returns the first face index that does not address an existing vertex.
+    ///
+    /// A mesh parsed from an external file can carry dangling face indices, and
+    /// the deformation audit indexes the vertex array with them.
+    pub fn invalid_face_index(&self) -> Option<usize> {
+        self.faces
+            .iter()
+            .flatten()
+            .copied()
+            .find(|&index| index >= self.vertices.len())
+    }
+
     /// Computes Axis-Aligned Bounding Box (AABB) of the mesh.
     pub fn bounding_box(&self) -> (Point3D, Point3D) {
         if self.vertices.is_empty() {

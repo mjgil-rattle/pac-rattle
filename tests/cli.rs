@@ -4,8 +4,10 @@
 //! I/O, exit codes, and the signed certificate round trip are all covered.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
+
+use pac_rattle::crypto_cert::{PrattCertificate, VerificationClaims};
 
 /// Creates a unique scratch directory for one test.
 fn scratch_dir(name: &str) -> PathBuf {
@@ -21,6 +23,26 @@ fn run_cli(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("the pac-rattle-verify binary must be executable")
+}
+
+/// A mutation applied to a certificate's claims.
+type ClaimMutation = Box<dyn Fn(&mut VerificationClaims)>;
+
+/// The claims of a healthy certificate, used to build forged test certificates.
+fn healthy_claims() -> VerificationClaims {
+    VerificationClaims {
+        euler_characteristic: 2,
+        is_manifold: true,
+        height_mm: 1800.0,
+        width_mm: 500.0,
+        depth_mm: 300.0,
+        max_projection_error: 0.0,
+        max_deformation_strain: 0.0427,
+        aesthetic_conformal_lower: 0.74,
+        bradley_terry_win_prob: 0.70,
+        epsilon: 0.08,
+        delta: 0.05,
+    }
 }
 
 #[test]
@@ -39,11 +61,74 @@ fn help_lists_every_command() {
 }
 
 #[test]
+fn the_help_flags_all_print_the_same_usage() {
+    for flag in ["help", "-h", "--help"] {
+        let output = run_cli(&[flag]);
+        assert!(output.status.success(), "{} should succeed", flag);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Usage:"));
+    }
+}
+
+#[test]
 fn an_unknown_command_fails_with_usage() {
     let output = run_cli(&["frobnicate"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Unknown command"), "stderr was: {}", stderr);
+}
+
+#[test]
+fn running_with_no_arguments_fails_with_usage() {
+    let output = run_cli(&[]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Usage:"), "stdout was: {}", stdout);
+}
+
+#[test]
+fn every_command_reports_its_missing_arguments() {
+    for (command, expected) in [
+        ("inspect", "inspect <file.pratt>"),
+        ("verify", "verify <file.pratt>"),
+        ("audit", "audit <mesh.json> <out.pratt>"),
+        ("generate-sample", "generate-sample <mesh.json>"),
+    ] {
+        let output = run_cli(&[command]);
+        assert!(!output.status.success(), "{} should fail", command);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{} usage was missing '{}': {}",
+            command,
+            expected,
+            stderr
+        );
+    }
+}
+
+#[test]
+fn a_missing_input_file_is_reported() {
+    for command in ["inspect", "verify"] {
+        let output = run_cli(&[command, "/nonexistent/pac-rattle/missing.pratt"]);
+        assert!(!output.status.success(), "{} should fail", command);
+        assert!(!String::from_utf8_lossy(&output.stderr).is_empty());
+    }
+}
+
+#[test]
+fn a_malformed_certificate_is_reported_rather_than_accepted() {
+    let dir = scratch_dir("malformed");
+    let path = dir.join("broken.pratt");
+    fs::write(&path, "{ this is not a certificate").unwrap();
+
+    let output = run_cli(&["verify", path.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).is_empty());
+
+    let output = run_cli(&["inspect", path.to_str().unwrap()]);
+    assert!(!output.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -64,6 +149,25 @@ fn generate_sample_writes_a_loadable_mesh() {
     assert_eq!(mesh.faces.len(), 10);
     assert_eq!(mesh.euler_characteristic().0, 2);
     assert!(mesh.is_watertight_manifold());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_generated_sample_is_byte_for_byte_reproducible() {
+    let dir = scratch_dir("reproducible");
+    let first = dir.join("first.json");
+    let second = dir.join("second.json");
+    assert!(run_cli(&["generate-sample", first.to_str().unwrap()])
+        .status
+        .success());
+    assert!(run_cli(&["generate-sample", second.to_str().unwrap()])
+        .status
+        .success());
+    assert_eq!(
+        fs::read_to_string(&first).unwrap(),
+        fs::read_to_string(&second).unwrap()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -115,6 +219,40 @@ fn audit_signs_a_certificate_that_verifies() {
 }
 
 #[test]
+fn the_whole_certification_loop_runs_from_the_command_line() {
+    let dir = scratch_dir("loop");
+    let mesh_path = dir.join("paladin_mesh.json");
+    let cert_path = dir.join("paladin.pratt");
+
+    for (args, label) in [
+        (
+            vec!["generate-sample", mesh_path.to_str().unwrap()],
+            "generate-sample",
+        ),
+        (
+            vec![
+                "audit",
+                mesh_path.to_str().unwrap(),
+                cert_path.to_str().unwrap(),
+            ],
+            "audit",
+        ),
+        (vec!["inspect", cert_path.to_str().unwrap()], "inspect"),
+        (vec!["verify", cert_path.to_str().unwrap()], "verify"),
+    ] {
+        let output = run_cli(&args);
+        assert!(
+            output.status.success(),
+            "{} failed: {}",
+            label,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn inspect_reports_the_certificate_claims() {
     let dir = scratch_dir("inspect");
     let mesh_path = dir.join("sample_humanoid.json");
@@ -142,6 +280,8 @@ fn inspect_reports_the_certificate_claims() {
     assert!(stdout.contains("sample_humanoid"));
     assert!(stdout.contains("Euler Characteristic"));
     assert!(stdout.contains("500.0mm x 1800.0mm x 300.0mm"));
+    assert!(stdout.contains("epsilon limit"));
+    assert!(stdout.contains("delta confidence"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -186,6 +326,76 @@ fn verify_rejects_a_tampered_certificate() {
 }
 
 #[test]
+fn verify_rejects_each_violated_claim_even_with_a_valid_signature() {
+    // These certificates are signed by the library itself, so the signature
+    // check passes and the claim checks are what must fail.
+    let dir = scratch_dir("claims");
+    let cert_path = dir.join("forged.pratt");
+
+    let cases: Vec<(&str, ClaimMutation, &str)> = vec![
+        (
+            "topology",
+            Box::new(|claims: &mut VerificationClaims| claims.euler_characteristic = 4),
+            "Non-genus-0 topology",
+        ),
+        (
+            "manifold",
+            Box::new(|claims: &mut VerificationClaims| claims.is_manifold = false),
+            "non-manifold",
+        ),
+        (
+            "projection",
+            Box::new(|claims: &mut VerificationClaims| claims.max_projection_error = 0.5),
+            "Projection error",
+        ),
+        (
+            "deformation",
+            Box::new(|claims: &mut VerificationClaims| claims.max_deformation_strain = 0.5),
+            "Deformation strain",
+        ),
+        (
+            "aesthetic",
+            Box::new(|claims: &mut VerificationClaims| claims.aesthetic_conformal_lower = 0.1),
+            "Aesthetic conformal lower bound",
+        ),
+    ];
+
+    for (label, mutate, expected) in cases {
+        let mut claims = healthy_claims();
+        mutate(&mut claims);
+        let certificate = PrattCertificate::generate("Forged_Asset", "SHA256_1", claims);
+        assert!(
+            certificate.verify_signature(),
+            "{} must be properly signed",
+            label
+        );
+        fs::write(&cert_path, certificate.to_json().unwrap()).unwrap();
+
+        let output = run_cli(&["verify", cert_path.to_str().unwrap()]);
+        assert!(
+            !output.status.success(),
+            "the {} claim must fail verification",
+            label
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(expected),
+            "the {} failure was not reported: {}",
+            label,
+            stdout
+        );
+        assert!(
+            stdout.contains("VERIFICATION FAILED"),
+            "the {} failure was not summarised: {}",
+            label,
+            stdout
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn audit_rejects_a_mesh_that_violates_the_contract() {
     let dir = scratch_dir("rejects");
     let mesh_path = dir.join("broken.json");
@@ -213,9 +423,89 @@ fn audit_rejects_a_mesh_that_violates_the_contract() {
         "a defective mesh must not be certified"
     );
     assert!(
-        !Path::new(&cert_path).exists(),
+        !cert_path.exists(),
         "no certificate may be written for a rejected asset"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_rejects_a_mesh_with_a_dangling_face_index_without_panicking() {
+    let dir = scratch_dir("dangling");
+    let mesh_path = dir.join("dangling.json");
+    let cert_path = dir.join("dangling.pratt");
+
+    let mesh = r#"{
+      "vertices": [
+        {"x": -250.0, "y": 0.0, "z": -150.0},
+        {"x": 250.0, "y": 0.0, "z": -150.0},
+        {"x": 250.0, "y": 0.0, "z": 150.0},
+        {"x": -250.0, "y": 0.0, "z": 150.0}
+      ],
+      "faces": [[0, 1, 2, 99]]
+    }"#;
+    fs::write(&mesh_path, mesh).unwrap();
+
+    let output = run_cli(&[
+        "audit",
+        mesh_path.to_str().unwrap(),
+        cert_path.to_str().unwrap(),
+    ]);
+    assert!(
+        !output.status.success(),
+        "a malformed mesh must not be certified"
+    );
+    assert!(
+        !cert_path.exists(),
+        "no certificate may be written for a malformed asset"
+    );
+    // A panic would have produced a non-JSON backtrace on stderr.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("panicked"),
+        "the CLI panicked instead of reporting the error: {}",
+        stderr
+    );
+    assert!(
+        stderr.contains("Audit failed"),
+        "the CLI did not report the failure: {}",
+        stderr
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_reports_a_malformed_mesh_file() {
+    let dir = scratch_dir("garbage");
+    let mesh_path = dir.join("garbage.json");
+    let cert_path = dir.join("garbage.pratt");
+    fs::write(&mesh_path, "not a mesh").unwrap();
+
+    let output = run_cli(&[
+        "audit",
+        mesh_path.to_str().unwrap(),
+        cert_path.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(!cert_path.exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_reports_a_missing_mesh_file() {
+    let dir = scratch_dir("absent");
+    let cert_path = dir.join("absent.pratt");
+
+    let output = run_cli(&[
+        "audit",
+        "/nonexistent/pac-rattle/missing.json",
+        cert_path.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(!cert_path.exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

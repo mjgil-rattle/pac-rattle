@@ -50,6 +50,10 @@ any library rule.
 | `src/lib.rs` | Library root: publishes the modules above as the `pac_rattle` crate. |
 | `src/bin/pac-rattle-verify.rs` | Phase 5 CLI: inspect, verify, audit, and sample generation for `.pratt` certificates. |
 | `tests/cli.rs` | End-to-end tests that drive the `pac-rattle-verify` binary as a subprocess. |
+| `tests/pipeline.rs` | Integration tests for the six-stage certification pipeline and its rejection paths. |
+| `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
+| `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
+| `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
 
 ## Build, test, run
 
@@ -108,6 +112,22 @@ The audit command uses the reference measurement spec (1800 × 500 × 300mm with
 the documented tolerances), the front-view reference silhouette, the conformal
 calibration set, and the humanoid rest skeleton. The Bradley-Terry claim is
 backed by a 420–180 tournament record.
+
+## Test suite
+
+`cargo test --locked` runs the whole suite. The unit tests live beside the code
+they cover; the integration suites drive the crate the way a consumer does.
+
+| Suite | What it covers |
+| --- | --- |
+| `src/*.rs` unit tests | The PRNG, the tail bounds, the conformal calibrator, mesh topology, projection error, the joint ROM, the Bradley-Terry solver, the certificate format, and the pipeline itself. |
+| `tests/pipeline.rs` | The pipeline certifies a compliant asset, and refuses each class of non-compliant asset with its own reason: wrong topology, an open surface, out-of-tolerance dimensions, and a malformed mesh. Also covers determinism across repeated audits and signature breakage under every tampered field. |
+| `tests/properties.rs` | Seeded sweeps: the PRNG is reproducible and stays in range, sample complexity grows as the requirement tightens, the conformal quantile is monotone in `α`, the Bradley-Terry probabilities complement, every natural pose stays inside the certified strain tolerance, and the projection audit accepts a matching asset across many camera sets. |
+| `tests/mesh_json.rs` | The mesh JSON format: lossless round trips, readable rejections of malformed payloads, and the distinction between a parse error and a semantically dangling face index. |
+| `tests/cli.rs` | The binary as a subprocess: every command, the exit codes, the missing-argument and missing-file paths, the full certification loop, tamper detection, and each violated claim checked independently of the signature. |
+
+Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
+always points at the behaviour under test rather than at a flaky input.
 
 ## Continuous integration
   
@@ -195,6 +215,10 @@ messages) is unchanged.
 * **Mesh serialization.** `Mesh` and `Point3D` now derive `Serialize` and
   `Deserialize`, which the CLI needs to read a mesh from disk and write the
   sample mesh back out. No library rule depends on it.
+* **Malformed input guard.** The CLI reads meshes from files the project does
+  not control, and a face index that does not address a vertex made the
+  deformation audit panic. The pipeline now rejects such a mesh up front with
+  a reported reason instead of aborting the process.
 * **Toolchain pin.** `rust-toolchain.toml` pins the compiler to `1.94.1`
   because the certificate signature digests the `Debug` rendering of the claims
   payload; a different compiler could produce a different signature for the

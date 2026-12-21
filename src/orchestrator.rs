@@ -32,6 +32,20 @@ impl PacRattlePipeline {
         println!("=== Starting PAC Rattle Verification: {} ===", asset_name);
         let mut rng = VerifiedRng::new(42);
         // ----------------------------------------------------
+        // Step 0: Malformed Input Guard
+        // ----------------------------------------------------
+        // A mesh loaded from an external file can carry face indices that do
+        // not address a vertex. Reject them here, before any audit indexes the
+        // vertex array with them.
+        if let Some(index) = mesh.invalid_face_index() {
+            return Err(format!(
+                "Malformed mesh: face index {} does not address a vertex (vertex count {})",
+                index,
+                mesh.vertices.len()
+            )
+            .into());
+        }
+        // ----------------------------------------------------
         // Step 1: Deterministic Topological & Boundary Verification
         // ----------------------------------------------------
         let (chi, v, e, f) = mesh.euler_characteristic();
@@ -137,5 +151,137 @@ impl PacRattlePipeline {
         let cert = PrattCertificate::generate(asset_name, &mesh_hash, claims);
         println!("== Verification SUCCESS: Certificate .pratt Generated ==\n");
         Ok(cert)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom_mesh::Point3D;
+
+    fn spec() -> MeasurementSpec {
+        MeasurementSpec {
+            height_mm: crate::core_stats::Interval::new(1780.0, 1820.0),
+            width_mm: crate::core_stats::Interval::new(480.0, 520.0),
+            depth_mm: crate::core_stats::Interval::new(280.0, 320.0),
+        }
+    }
+
+    fn pipeline() -> PacRattlePipeline {
+        let ref_silhouette = Silhouette {
+            camera: CameraView::front(),
+            boundary_points: vec![
+                (-250.0, 0.0),
+                (250.0, 0.0),
+                (-125.0, 1350.0),
+                (125.0, 1350.0),
+                (-50.0, 1800.0),
+                (50.0, 1800.0),
+            ],
+        };
+        PacRattlePipeline {
+            spec: spec(),
+            reference_silhouettes: vec![ref_silhouette],
+            calibration_set: ConformalCalibrator::new(vec![
+                0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125,
+            ]),
+            rest_skeleton: Skeleton::humanoid_rest(),
+        }
+    }
+
+    /// A closed genus-0 humanoid shell that matches the reference silhouette.
+    fn humanoid() -> Mesh {
+        let rings = [(0.0, 0.5, 0.5), (1350.0, 0.25, 0.25), (1800.0, 0.1, 0.1)];
+        let mut vertices = Vec::with_capacity(12);
+        for (y, wf, df) in rings.iter() {
+            for corner in 0..4 {
+                let sx = if corner == 0 || corner == 3 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let sz = if corner < 2 { -1.0 } else { 1.0 };
+                vertices.push(Point3D::new(sx * 500.0 * wf, *y, sz * 300.0 * df));
+            }
+        }
+        let faces = vec![
+            vec![0, 1, 2, 3],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+            vec![4, 5, 9, 8],
+            vec![5, 6, 10, 9],
+            vec![6, 7, 11, 10],
+            vec![7, 4, 8, 11],
+            vec![8, 9, 10, 11],
+        ];
+        Mesh { vertices, faces }
+    }
+
+    #[test]
+    fn a_compliant_asset_produces_a_signed_certificate() {
+        let certificate = pipeline()
+            .verify_asset::<40, 20>("Paladin_Hero_01", &humanoid(), 0.08, 0.05, 0.10, 420, 180)
+            .expect("the reference asset must verify");
+        assert!(certificate.verify_signature());
+        assert_eq!(certificate.claims.euler_characteristic, 2);
+        assert!(certificate.claims.is_manifold);
+        assert!(certificate.claims.aesthetic_conformal_lower >= 0.70);
+    }
+
+    #[test]
+    fn a_non_manifold_asset_is_rejected() {
+        let mesh = Mesh {
+            vertices: vec![
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(100.0, 0.0, 0.0),
+                Point3D::new(100.0, 100.0, 0.0),
+                Point3D::new(0.0, 100.0, 0.0),
+            ],
+            faces: vec![vec![0, 1, 2]],
+        };
+        let error = pipeline()
+            .verify_asset::<8, 4>("Broken", &mesh, 0.08, 0.05, 0.10, 150, 450)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Non-manifold geometry or open boundary holes detected"),
+            "unexpected rejection reason: {}",
+            error
+        );
+    }
+
+    #[test]
+    fn a_malformed_face_index_is_rejected_before_any_audit_indexes_the_mesh() {
+        let mut mesh = humanoid();
+        mesh.faces[0] = vec![0, 1, 2, 99];
+        let error = pipeline()
+            .verify_asset::<8, 4>("Malformed", &mesh, 0.08, 0.05, 0.10, 420, 180)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Malformed mesh"),
+            "unexpected rejection reason: {}",
+            error
+        );
+    }
+
+    #[test]
+    fn the_audit_is_deterministic_for_the_same_input() {
+        let first = pipeline()
+            .verify_asset::<40, 20>("Paladin", &humanoid(), 0.08, 0.05, 0.10, 420, 180)
+            .unwrap();
+        let second = pipeline()
+            .verify_asset::<40, 20>("Paladin", &humanoid(), 0.08, 0.05, 0.10, 420, 180)
+            .unwrap();
+        assert_eq!(
+            first.claims.max_projection_error,
+            second.claims.max_projection_error
+        );
+        assert_eq!(
+            first.claims.max_deformation_strain,
+            second.claims.max_deformation_strain
+        );
     }
 }

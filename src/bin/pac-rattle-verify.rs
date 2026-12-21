@@ -44,7 +44,7 @@ fn print_usage() {
         "  pac-rattle-verify verify <file.pratt>           Verify cryptographic signature and PAC claims"
     );
     println!(
-        "  pac-rattle-verify audit <mesh> <out.pratt>      Run the full 7-stage PAC Rattle audit on a mesh or .glb and sign a certificate"
+        "  pac-rattle-verify audit <mesh> <out.pratt>      Run the full 9-stage PAC Rattle audit on a mesh or .glb and sign a certificate"
     );
     println!(
         "  pac-rattle-verify generate-sample <mesh.json>   Generate a sample 3D mesh JSON file for testing"
@@ -424,7 +424,7 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
     }
 }
 
-/// Runs the full 7-stage PAC Rattle audit over a mesh and writes a signed
+/// Runs the full 9-stage PAC Rattle audit over a mesh and writes a signed
 /// `.pratt` certificate to disk.
 fn run_audit(
     mesh_path: &str,

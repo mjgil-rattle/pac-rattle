@@ -50,7 +50,7 @@ any library rule.
 | `src/lib.rs` | Library root: publishes the modules above as the `pac_rattle` crate. |
 | `src/bin/pac-rattle-verify.rs` | Phase 5 CLI: inspect, verify, audit, and sample generation for `.pratt` certificates. |
 | `tests/cli.rs` | End-to-end tests that drive the `pac-rattle-verify` binary as a subprocess. |
-| `tests/pipeline.rs` | Integration tests for the seven-stage certification pipeline and its rejection paths. |
+| `tests/pipeline.rs` | Integration tests for the nine-stage certification pipeline and its rejection paths. |
 | `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
@@ -103,7 +103,7 @@ every PAC claim.
 # Generate a compliant reference humanoid mesh for a quick start.
 pac-rattle-verify generate-sample sample_humanoid.json
 
-# Run the full 7-stage audit and sign the certificate.
+# Run the full 9-stage audit and sign the certificate.
 pac-rattle-verify audit sample_humanoid.json paladin.pratt
 
 # Pretty-print the certificate metadata and claims.

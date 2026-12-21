@@ -48,7 +48,11 @@ jobs:
         uses: swatinem/rust-cache@v2
 
       - name: Run tests
-        run: cargo test --locked
+        # --all-targets includes the example targets, whose tests pin the
+        # structure-gallery findings.
+        run: |
+          cargo test --locked --all-targets
+          cargo test --locked --doc
 
   build:
     name: Build release binaries
@@ -71,3 +75,6 @@ jobs:
           ./target/release/pac-rattle-verify audit sample_humanoid.json paladin.pratt
           ./target/release/pac-rattle-verify inspect paladin.pratt
           ./target/release/pac-rattle-verify verify paladin.pratt
+
+      - name: Run the structure gallery
+        run: cargo run --release --example structure_gallery

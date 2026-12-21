@@ -54,6 +54,8 @@ any library rule.
 | `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
+| `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |
+| `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
 
@@ -128,6 +130,22 @@ they cover; the integration suites drive the crate the way a consumer does.
 
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
+
+## Structure gallery
+
+`examples/structure_gallery.rs` generates a set of representative 3D
+structures, audits each against the pipeline, and measures what a two
+dimensional verified field could and could not tell apart:
+
+```bash
+cargo run --release --example structure_gallery
+```
+
+The findings are written up in [`docs/structure-gallery.md`](docs/structure-gallery.md).
+In short: a genus-0, watertight, dimensionally compliant hollow block and a
+solid block are *indistinguishable* to a 2D field — every sampled ray hits both
+at the same depth — and PAC Rattle certifies both of them, because none of its
+deterministic contracts asks whether a body is solid.
 
 ## Continuous integration
   

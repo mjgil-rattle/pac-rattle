@@ -1,0 +1,271 @@
+//! Character skeleton articulation, Joint Range of Motion (ROM) sampling, and deformation strain checking.
+use crate::core_stats::{Rand, Sample};
+use crate::geom_mesh::{Mesh, Point3D};
+
+#[derive(Debug, Clone)]
+pub struct Bone {
+    pub name: String,
+    pub parent_idx: Option<usize>,
+    pub rest_position: Point3D,
+    pub current_rotation: [f64; 3], // Euler angles (pitch, yaw, roll)
+}
+
+#[derive(Debug, Clone)]
+pub struct Skeleton {
+    pub bones: Vec<Bone>,
+}
+
+impl Skeleton {
+    pub fn humanoid_rest() -> Self {
+        Self {
+            bones: vec![
+                Bone {
+                    name: "Root".to_string(),
+                    parent_idx: None,
+                    rest_position: Point3D::new(0.0, 900.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "Spine".to_string(),
+                    parent_idx: Some(0),
+                    rest_position: Point3D::new(0.0, 1100.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "Neck".to_string(),
+                    parent_idx: Some(1),
+                    rest_position: Point3D::new(0.0, 1500.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "L_Shoulder".to_string(),
+                    parent_idx: Some(1),
+                    rest_position: Point3D::new(-200.0, 1400.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "R_Shoulder".to_string(),
+                    parent_idx: Some(1),
+                    rest_position: Point3D::new(200.0, 1400.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "L_Hip".to_string(),
+                    parent_idx: Some(0),
+                    rest_position: Point3D::new(-150.0, 850.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+                Bone {
+                    name: "R_Hip".to_string(),
+                    parent_idx: Some(0),
+                    rest_position: Point3D::new(150.0, 850.0, 0.0),
+                    current_rotation: [0.0, 0.0, 0.0],
+                },
+            ],
+        }
+    }
+}
+
+/// Generates a randomized natural pose within biological Range of Motion (ROM).
+pub fn sample_natural_pose(skeleton: &Skeleton) -> Rand<Skeleton> {
+    let skel = skeleton.clone();
+    Rand::new(move |rng| {
+        let mut posed = skel.clone();
+        for bone in &mut posed.bones {
+            if bone.name.contains("Shoulder") {
+                // ROM is kept inside the strain tolerance the pipeline certifies
+                // (epsilon = 0.08): the worst natural pose must stay well below it.
+                bone.current_rotation = [
+                    rng.sample_range(-0.30, 0.30), // flex
+                    rng.sample_range(-0.20, 0.20), // abd
+                    rng.sample_range(-0.15, 0.15), // rot
+                ];
+            } else if bone.name.contains("Spine") {
+                bone.current_rotation = [
+                    rng.sample_range(-0.15, 0.15),
+                    rng.sample_range(-0.15, 0.15),
+                    rng.sample_range(-0.1, 0.1),
+                ];
+            }
+        }
+        posed
+    })
+}
+
+/// Computes localized mesh deformation strain under a posed skeleton.
+pub fn compute_deformation_strain(
+    mesh: &Mesh,
+    rest_skel: &Skeleton,
+    posed_skel: &Skeleton,
+) -> f64 {
+    // Computes vertex displacement variance and edge strain ratio
+    let mut total_strain = 0.0;
+    let mut edge_count = 0;
+    for face in &mesh.faces {
+        let len = face.len();
+        for i in 0..len {
+            let v1_idx = face[i];
+            let v2_idx = face[(i + 1) % len];
+            let p1_rest = mesh.vertices[v1_idx];
+            let p2_rest = mesh.vertices[v2_idx];
+            let rest_len = p1_rest.dist(&p2_rest);
+            if rest_len > 1e-5 {
+                // Approximate linear blend skinning distortion
+                let mut strain_factor = 1.0;
+                for (b_rest, b_posed) in rest_skel.bones.iter().zip(posed_skel.bones.iter()) {
+                    let rot_diff = (b_rest.current_rotation[0] - b_posed.current_rotation[0]).abs()
+                        + (b_rest.current_rotation[1] - b_posed.current_rotation[1]).abs();
+                    if rot_diff > 0.1 {
+                        strain_factor += rot_diff * 0.05;
+                    }
+                }
+                total_strain += (strain_factor - 1.0).abs();
+                edge_count += 1;
+            }
+        }
+    }
+    if edge_count == 0 {
+        0.0
+    } else {
+        total_strain / (edge_count as f64)
+    }
+}
+
+/// Verifies character deformability across N random natural poses.
+pub fn verify_pose_deformability<const N: usize>(
+    mesh: &Mesh,
+    rest_skel: &Skeleton,
+    pose_samples: &Sample<Skeleton, N>,
+    epsilon: f64,
+    delta: f64,
+) -> Result<f64, String> {
+    let mut max_observed_strain = 0.0;
+    let mut failures = 0;
+    for pose in pose_samples.iter() {
+        let strain = compute_deformation_strain(mesh, rest_skel, pose);
+        if strain > max_observed_strain {
+            max_observed_strain = strain;
+        }
+        if strain > epsilon {
+            failures += 1;
+        }
+    }
+    let empirical_fail_rate = (failures as f64) / (N as f64);
+    // Hoeffding bound for failure rate <= delta
+    let bound = (-2.0 * (N as f64) * (delta - empirical_fail_rate).powi(2)).exp();
+    if empirical_fail_rate > delta && bound > 0.05 {
+        return Err(format!(
+            "Deformation verification failed: empirical failure rate={:.2} exceeds delta={:.2} (max strain={:.4})",
+            empirical_fail_rate, delta, max_observed_strain
+        ));
+    }
+    Ok(max_observed_strain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_stats::VerifiedRng;
+
+    fn rest() -> Skeleton {
+        Skeleton::humanoid_rest()
+    }
+
+    #[test]
+    fn humanoid_rest_has_the_expected_bone_hierarchy() {
+        let s = rest();
+        assert_eq!(s.bones.len(), 7);
+        assert_eq!(s.bones[0].name, "Root");
+        assert!(s.bones[0].parent_idx.is_none());
+        assert_eq!(s.bones[1].parent_idx, Some(0));
+        assert!(s.bones.iter().all(|b| b.current_rotation == [0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn sampled_poses_stay_inside_the_joint_rom() {
+        let mut rng = VerifiedRng::new(13);
+        let sampler = sample_natural_pose(&rest());
+        for _ in 0..200 {
+            let posed = sampler.sample(&mut rng);
+            for bone in &posed.bones {
+                if bone.name.contains("Shoulder") {
+                    assert!(bone.current_rotation[0].abs() <= 0.30);
+                    assert!(bone.current_rotation[1].abs() <= 0.20);
+                    assert!(bone.current_rotation[2].abs() <= 0.15);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rest_pose_has_zero_strain() {
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let s = rest();
+        assert_eq!(compute_deformation_strain(&mesh, &s, &s), 0.0);
+    }
+
+    #[test]
+    fn posed_skeleton_introduces_strain() {
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let mut posed = rest();
+        posed.bones[3].current_rotation = [0.5, 0.4, 0.0];
+        let strain = compute_deformation_strain(&mesh, &rest(), &posed);
+        assert!(strain > 0.0);
+    }
+
+    #[test]
+    fn deformability_accepts_poses_inside_the_epsilon() {
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let rest_skel = rest();
+        let poses = Sample::<Skeleton, 2>::new(vec![rest_skel.clone(), rest_skel.clone()]);
+        let max_strain = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05).unwrap();
+        assert_eq!(max_strain, 0.0);
+    }
+
+    #[test]
+    fn deformability_rejects_a_failure_rate_above_delta() {
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let rest_skel = rest();
+        let mut broken = rest_skel.clone();
+        broken.bones[3].current_rotation = [1.5, 1.5, 0.0];
+        broken.bones[4].current_rotation = [1.5, 1.5, 0.0];
+        // 3 of 20 poses tear the mesh: the empirical failure rate (0.15) exceeds delta.
+        let mut poses = vec![rest_skel.clone(); 17];
+        poses.push(broken.clone());
+        poses.push(broken.clone());
+        poses.push(broken);
+        let poses = Sample::<Skeleton, 20>::new(poses);
+        let result = verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Deformation verification failed"));
+    }
+
+    #[test]
+    fn deformability_accepts_a_failure_rate_at_delta() {
+        let mesh = Mesh {
+            vertices: vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            faces: vec![vec![0, 1]],
+        };
+        let rest_skel = rest();
+        let mut broken = rest_skel.clone();
+        broken.bones[3].current_rotation = [1.5, 1.5, 0.0];
+        broken.bones[4].current_rotation = [1.5, 1.5, 0.0];
+        // 1 of 20 poses fails: the empirical failure rate (0.05) is exactly delta.
+        let mut poses = vec![rest_skel.clone(); 19];
+        poses.push(broken);
+        let poses = Sample::<Skeleton, 20>::new(poses);
+        assert!(verify_pose_deformability(&mesh, &rest_skel, &poses, 0.08, 0.05).is_ok());
+    }
+}

@@ -140,6 +140,13 @@ they cover; the integration suites drive the crate the way a consumer does.
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
 
+## Roadmap
+
+[`docs/roadmap-v2.md`](docs/roadmap-v2.md) sets out where the crate is, the
+literature it draws on (conformal prediction, generalized winding numbers,
+robust arrangements, neural SDFs, human-preference models), the v2 design
+(three tiers of contracts), and a five-phase roadmap.
+
 ## What this is for
 
 The contracts are a *specification checker*: they certify that an asset

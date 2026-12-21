@@ -63,6 +63,7 @@ any library rule.
 | `examples/from_scratch.rs` | Certifies the ten procedural designs end to end. |
 | `examples/character_audit.rs` | Audits ten complex characters part by part. |
 | `examples/minimal_solids.rs` | Certifies the ten minimal solids. |
+| `examples/bob_gaps.rs` | Ten things Bob cannot do that PAC Rattle can. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
@@ -213,6 +214,20 @@ Two more collections sit alongside the from-scratch designs:
   ```bash
   cargo run --release --example minimal_solids
   ```
+
+## What Bob cannot do
+
+[Bob](https://github.com/Bndrwe/bob) is a 3D modelling and path tracing engine
+for AI agents, written in Anthropic's Rattle. `examples/bob_gaps.rs` runs ten
+things the seven contracts check that Bob's documented checks do not — GLB
+import, a dimension tolerance, a reference outline, a multi-view bound, pose
+deformability and its peak ceiling, conformal aesthetic, Bradley–Terry, a
+volumetric floor, and a signed certificate. See
+[`docs/bob-gaps.md`](docs/bob-gaps.md).
+
+```bash
+cargo run --release --example bob_gaps
+```
 
 ## Structure gallery
 

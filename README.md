@@ -141,6 +141,13 @@ they cover; the integration suites drive the crate the way a consumer does.
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
 
+## Formal verification
+
+[`docs/formal-verification.md`](docs/formal-verification.md) is a preliminary
+design on whether to use formal verification tools (Kani, Verus, Lean/Aeneas,
+Creusot, Dafny, F*, TLA+, Rattle) on this crate — what is worth proving, what
+each tool does, and the recommendation.
+
 ## Roadmap
 
 [`docs/roadmap-v2.md`](docs/roadmap-v2.md) sets out where the crate is, the

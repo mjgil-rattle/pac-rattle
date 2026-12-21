@@ -155,6 +155,89 @@ fn a_gltf_binary_is_audited_end_to_end() {
 }
 
 #[test]
+fn the_mcp_server_audits_and_verifies_over_stdio() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = scratch_dir("mcp");
+    let mesh_path = dir.join("sample.json");
+    let cert_path = dir.join("sample.pratt");
+    // The CLI writes a sample mesh we can audit.
+    let sample = Command::new(env!("CARGO_BIN_EXE_pac-rattle-verify"))
+        .args(["generate-sample", mesh_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(sample.status.success());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pac-rattle-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the pac-rattle-mcp binary must be executable");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"pac_rattle_audit","arguments":{{"mesh_path":"{}","out_path":"{}"}}}}}}"#,
+                mesh_path.display(),
+                cert_path.display()
+            ),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pac_rattle_verify","arguments":{{"cert_path":"{}"}}}}}}"#,
+                cert_path.display()
+            ),
+        ];
+        for request in requests {
+            writeln!(stdin, "{}", request).unwrap();
+        }
+        stdin.flush().unwrap();
+    }
+
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Every line of stdout is a JSON-RPC message: the pipeline's narration
+    // must not leak into the protocol channel.
+    let mut messages = Vec::new();
+    for line in stdout.lines() {
+        let message: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|error| {
+            panic!(
+                "bad json-rpc line {:?}: {}",
+                &line[..line.len().min(80)],
+                error
+            )
+        });
+        messages.push(message);
+    }
+    assert!(
+        messages.len() >= 4,
+        "expected four responses, got {}",
+        messages.len()
+    );
+    assert_eq!(messages[0]["result"]["protocolVersion"], "2024-11-05");
+    let tools: Vec<&str> = messages[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(tools.contains(&"pac_rattle_audit"));
+    let audit = messages[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(audit.contains("CERTIFIED"), "audit said: {}", audit);
+    let verify = messages[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(verify.starts_with("VALID"), "verify said: {}", verify);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_missing_input_file_is_reported() {
     for command in ["inspect", "verify"] {
         let output = run_cli(&[command, "/nonexistent/pac-rattle/missing.pratt"]);

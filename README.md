@@ -64,6 +64,7 @@ any library rule.
 | `examples/character_audit.rs` | Audits ten complex characters part by part. |
 | `examples/minimal_solids.rs` | Certifies the ten minimal solids. |
 | `examples/bob_gaps.rs` | Ten things Bob cannot do that PAC Rattle can. |
+| `src/bin/pac-rattle-mcp.rs` | An MCP server: `pac_rattle_audit`, `pac_rattle_verify`, `pac_rattle_inspect` over stdio. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
@@ -146,6 +147,18 @@ always points at the behaviour under test rather than at a flaky input.
 literature it draws on (conformal prediction, generalized winding numbers,
 robust arrangements, neural SDFs, human-preference models), the v2 design
 (three tiers of contracts), and a five-phase roadmap.
+
+## MCP server
+
+`pac-rattle-mcp` speaks JSON-RPC 2.0 over stdio, one message per line, with
+three tools: `pac_rattle_audit` (run the nine contracts and return the
+certificate summary, optionally writing the `.pratt`), `pac_rattle_verify` and
+`pac_rattle_inspect`. An agent can audit an asset and read the verdict without
+a shell:
+
+```bash
+cargo build --release --bin pac-rattle-mcp
+```
 
 ## What this is for
 

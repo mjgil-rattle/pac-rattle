@@ -7,6 +7,21 @@ use crate::projection::{verify_cross_view_consistency, CameraView, Silhouette};
 use crate::rigging::{sample_natural_pose, verify_pose_deformability, Skeleton};
 use std::error::Error;
 
+/// Whether the pipeline narrates its audits on stdout. An embedding that owns
+/// stdout — an MCP server, say — turns it off.
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turns the pipeline's narration on or off.
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn say(arguments: std::fmt::Arguments) {
+    if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        println!("{}", arguments);
+    }
+}
+
 pub struct PacRattlePipeline {
     pub spec: MeasurementSpec,
     pub reference_silhouettes: Vec<Silhouette>,
@@ -29,7 +44,10 @@ impl PacRattlePipeline {
         bt_wins_a: usize,
         bt_wins_b: usize,
     ) -> Result<PrattCertificate, Box<dyn Error>> {
-        println!("=== Starting PAC Rattle Verification: {} ===", asset_name);
+        say(format_args!(
+            "=== Starting PAC Rattle Verification: {} ===",
+            asset_name
+        ));
         let mut rng = VerifiedRng::new(42);
         // The L-infinity ceiling on peak strain: a hard safety limit that no
         // single pose may cross, whatever the average over poses says.
@@ -61,14 +79,14 @@ impl PacRattlePipeline {
         let genus = self.spec.verify_genus(mesh)?;
         let shells = mesh.connected_components();
         let (boundary_edges, nonmanifold_edges) = mesh.edge_accounting();
-        println!(
+        say(format_args!(
             "[1/9] Topology audit PASSED: V={}, E={}, F={}, chi={}, genus={}, shells={}, boundary_edges={}, nonmanifold_edges={}",
             v, e, f, chi, genus, shells, boundary_edges, nonmanifold_edges
-        );
+        ));
         // ----------------------------------------------------
         // Step 2: Strict Manifold, Flap and Junction Audit
         // ----------------------------------------------------
-        println!("[2/9] Manifold and flap audit...");
+        say(format_args!("[2/9] Manifold and flap audit..."));
         // Reaching this line means the strict audit accepted the surface,
         // which is the manifoldness contract.
         mesh.verify_manifold_and_no_flaps()?;
@@ -84,7 +102,9 @@ impl PacRattlePipeline {
             )
             .into());
         }
-        println!("[3/9] Self-intersection audit: no crossing triangles");
+        say(format_args!(
+            "[3/9] Self-intersection audit: no crossing triangles"
+        ));
         // ----------------------------------------------------
         // Step 4: Deterministic Measurement Verification
         // ----------------------------------------------------
@@ -93,29 +113,29 @@ impl PacRattlePipeline {
         let height = max_pt.y - min_pt.y;
         let width = max_pt.x - min_pt.x;
         let depth = max_pt.z - min_pt.z;
-        println!(
+        say(format_args!(
             "[4/9] Measurement audit PASSED: height={:.1}mm, width={:.1}mm, depth={:.1}mm",
             height, width, depth
-        );
+        ));
         // ----------------------------------------------------
         // Step 4: The Seventh Deterministic Contract - Volumetric Integrity
         // ----------------------------------------------------
         let volumetric_ratio = mesh.enclosed_volume_ratio();
-        println!(
+        say(format_args!(
             "[5/9] Volumetric integrity: enclosed={:.1} mm^3, fills {:.3} of the bounding box (minimum {:.3})",
             mesh.compute_signed_volume(),
             volumetric_ratio,
             self.spec.min_volumetric_ratio
-        );
+        ));
         self.spec.verify_volumetric_integrity(mesh)?;
         // ----------------------------------------------------
         // Step 6: Wall Thickness Audit
         // ----------------------------------------------------
         let wall_thickness = self.spec.verify_wall_thickness(mesh)?;
-        println!(
+        say(format_args!(
             "[6/9] Wall thickness audit PASSED: thinnest wall {:.2}mm (minimum {:.2}mm)",
             wall_thickness, self.spec.min_wall_thickness_mm
-        );
+        ));
         // ----------------------------------------------------
         // Step 7: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
         // ----------------------------------------------------
@@ -131,10 +151,10 @@ impl PacRattlePipeline {
             epsilon,
             contract_delta,
         )?;
-        println!(
+        say(format_args!(
             "[7/9] Cross-view projection audit PASSED: error={:.4} (epsilon={:.4}, delta={:.4})",
             mean_proj_err, epsilon, delta
-        );
+        ));
         // ----------------------------------------------------
         // Step 6: Pose Deformability Verification
         // ----------------------------------------------------
@@ -152,10 +172,10 @@ impl PacRattlePipeline {
             contract_delta,
             peak_strain_ceiling,
         )?;
-        println!(
+        say(format_args!(
             "[8/9] Pose deformability audit PASSED: max strain={:.4} (peak ceiling {:.4}) across P={} poses",
             max_strain, peak_strain_ceiling, P
-        );
+        ));
         // ----------------------------------------------------
         // Step 7: Visual Appeal, Bradley-Terry, and Conformal Evaluation
         // ----------------------------------------------------
@@ -176,10 +196,10 @@ impl PacRattlePipeline {
         }
         let (win_prob, margin) =
             BradleyTerrySolver::evaluate_pairwise_preference(bt_wins_a, bt_wins_b, delta)?;
-        println!(
+        say(format_args!(
             "[9/9] Aesthetic & Appeal audit PASSED: conformal lower={:.2}, win prob={:.2} ± {:.2} (family-wise delta={:.3}, split three ways)",
             lower_bound, win_prob, margin, delta
-        );
+        ));
         // ----------------------------------------------------
         // Certificate Assembly and Signing
         // ----------------------------------------------------
@@ -216,7 +236,9 @@ impl PacRattlePipeline {
             &spec_hash,
             claims,
         );
-        println!("== Verification SUCCESS: Certificate .pratt Generated ==\n");
+        say(format_args!(
+            "== Verification SUCCESS: Certificate .pratt Generated ==\n"
+        ));
         Ok(cert)
     }
 }

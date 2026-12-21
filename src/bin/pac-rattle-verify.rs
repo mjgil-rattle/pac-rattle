@@ -51,45 +51,14 @@ fn print_usage() {
     );
 }
 
-/// Whether the input is a glTF binary rather than the simple mesh JSON.
-fn is_glb(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"glTF")
-}
-
-/// Loads a mesh from either the simple mesh JSON or a glTF binary.
+/// Loads an asset through the import layer: world-space parts, welded, with
+/// notes about what the import did.
 ///
-/// A glTF binary is a whole model: its primitives are merged into one mesh,
-/// which is what the asset actually is.
-fn load_mesh(path: &str) -> Result<(Mesh, usize, bool), Box<dyn std::error::Error>> {
-    let bytes = fs::read(path)?;
-    if is_glb(&bytes) {
-        let parts = pac_rattle::gltf::load_glb(&bytes)?;
-        let mut vertices = Vec::new();
-        let mut faces = Vec::new();
-        for part in &parts {
-            let offset = vertices.len();
-            vertices.extend(part.mesh.vertices.iter().copied());
-            for face in &part.mesh.faces {
-                faces.push(face.iter().map(|index| index + offset).collect());
-            }
-        }
-        let count = parts.len();
-        let raw = Mesh { vertices, faces };
-        // glTF assets are unwelded: every triangle carries its own copy of
-        // each corner. The topology contracts are statements about the
-        // surface, so weld the vertices that share a position before they
-        // are asked.
-        let (min_pt, max_pt) = raw.bounding_box();
-        let diagonal = ((max_pt.x - min_pt.x).powi(2)
-            + (max_pt.y - min_pt.y).powi(2)
-            + (max_pt.z - min_pt.z).powi(2))
-        .sqrt();
-        Ok((raw.welded(diagonal.max(1.0) * 1e-6), count, true))
-    } else {
-        let content = String::from_utf8(bytes)?;
-        let mesh: Mesh = serde_json::from_str(&content)?;
-        Ok((mesh, 1, false))
-    }
+/// A glTF binary is a whole model made of many primitives. The pipeline
+/// audits one mesh, so the parts are merged; how many there were is reported
+/// because a multi-part model is a different thing from a single surface.
+fn load_mesh(path: &str) -> Result<pac_rattle::import::Imported, Box<dyn std::error::Error>> {
+    Ok(pac_rattle::import::Imported::load(Path::new(path))?)
 }
 
 /// Builds a pipeline whose measurement spec and reference silhouette come from
@@ -452,9 +421,14 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
 /// Runs the full 7-stage PAC Rattle audit over a mesh and writes a signed
 /// `.pratt` certificate to disk.
 fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let (mesh, parts, from_gltf) = load_mesh(mesh_path)?;
+    let imported = load_mesh(mesh_path)?;
+    for note in &imported.notes {
+        println!("import: {}", note);
+    }
+    let parts = imported.parts.len();
+    let mesh = imported.merged();
 
-    let pipeline = if from_gltf {
+    let pipeline = if imported.format == pac_rattle::import::Format::GltfBinary {
         println!(
             "Auditing a model of {} primitives against a specification derived from itself.",
             parts

@@ -14,6 +14,7 @@ pub mod core_stats;
 pub mod crypto_cert;
 pub mod geom_mesh;
 pub mod gltf;
+pub mod import;
 pub mod orchestrator;
 pub mod projection;
 pub mod proofs;

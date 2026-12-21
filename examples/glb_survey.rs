@@ -13,8 +13,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pac_rattle::geom_mesh::Mesh;
-
 /// A summary of one audited asset.
 #[derive(Clone)]
 struct Row {
@@ -183,51 +181,24 @@ fn main() {
 
 /// Reads one asset and measures it.
 fn audit(root: &Path, path: &Path) -> Result<Row, String> {
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    let parts = pac_rattle::gltf::load_glb(&bytes)?;
+    let imported = pac_rattle::import::Imported::load(path)?;
+    let parts = &imported.parts;
 
-    // Merge every primitive into one mesh: the parts of a model are one
-    // asset, and the connectivity contract is what says whether they are.
-    let mut vertices = Vec::new();
-    let mut faces = Vec::new();
-    for part in &parts {
-        let offset = vertices.len();
-        vertices.extend(part.mesh.vertices.iter().copied());
-        for face in &part.mesh.faces {
-            faces.push(face.iter().map(|index| index + offset).collect());
-        }
-    }
-    let raw = Mesh { vertices, faces };
-    // glTF assets are unwelded: every triangle carries its own copy of each
-    // corner, so the indices say nothing about which faces meet. The
-    // topology contracts are statements about the surface, so weld first.
-    let (min_pt, max_pt) = raw.bounding_box();
-    let diagonal = ((max_pt.x - min_pt.x).powi(2)
-        + (max_pt.y - min_pt.y).powi(2)
-        + (max_pt.z - min_pt.z).powi(2))
-    .sqrt();
-    let mesh = raw.welded(diagonal.max(1.0) * 1e-6);
-
-    let (chi, _, _, _) = mesh.euler_characteristic();
-    let welded_parts: Vec<Mesh> = parts
+    let solid_parts = parts
         .iter()
-        .map(|part| {
-            let (min_pt, max_pt) = part.mesh.bounding_box();
-            let diagonal = ((max_pt.x - min_pt.x).powi(2)
-                + (max_pt.y - min_pt.y).powi(2)
-                + (max_pt.z - min_pt.z).powi(2))
-            .sqrt();
-            part.mesh.welded(diagonal.max(1.0) * 1e-6)
+        .filter(|part| part.mesh.is_watertight_manifold())
+        .count();
+    let genus_zero_parts = parts
+        .iter()
+        .filter(|part| {
+            part.mesh.euler_characteristic().0 == 2 && part.mesh.is_watertight_manifold()
         })
-        .collect();
-    let solid_parts = welded_parts
-        .iter()
-        .filter(|part| part.is_watertight_manifold())
         .count();
-    let genus_zero_parts = welded_parts
-        .iter()
-        .filter(|part| part.euler_characteristic().0 == 2 && part.is_watertight_manifold())
-        .count();
+
+    // The merged model is welded again across the part boundaries, so the
+    // whole-model numbers ask about one surface rather than the part list.
+    let mesh = imported.merged();
+    let (chi, _, _, _) = mesh.euler_characteristic();
     Ok(Row {
         name: relative_name(root, path),
         vertices: mesh.vertices.len(),

@@ -55,6 +55,7 @@ any library rule.
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
 | `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
+| `src/import.rs` | Import layer: format detection, per-part welding, and notes about what the import did. |
 | `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |
 | `examples/glb_survey.rs` | Surveys a corpus of real `.glb` assets against the contracts. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
@@ -132,6 +133,15 @@ they cover; the integration suites drive the crate the way a consumer does.
 
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
+
+## What this is for
+
+The contracts are a *specification checker*: they certify that an asset
+matches the specification it was measured against. They are at their best in a
+generation loop, where the generator is written against the contracts, and
+they are not a forensic judge of arbitrary third-party assets.
+[`docs/scope.md`](docs/scope.md) sets out the evidence for that and describes
+how the glTF import layer is put together.
 
 ## Real assets
 

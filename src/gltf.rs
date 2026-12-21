@@ -217,6 +217,10 @@ impl GlbDocument {
             .get("componentType")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("accessor {} has no componentType", index))?;
+        let normalized = accessor
+            .get("normalized")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let component_size = match component_type {
             5120 | 5121 => 1usize,
             5122 | 5123 => 2,
@@ -294,13 +298,28 @@ impl GlbDocument {
             }
             for component in 0..components {
                 let at = element_start + component * component_size;
-                let value = match component_type {
+                let raw = match component_type {
                     5120 => self.binary[at] as i8 as f64,
                     5121 => self.binary[at] as f64,
                     5122 => i16::from_le_bytes(self.binary[at..at + 2].try_into().unwrap()) as f64,
                     5123 => u16::from_le_bytes(self.binary[at..at + 2].try_into().unwrap()) as f64,
                     5125 => u32::from_le_bytes(self.binary[at..at + 4].try_into().unwrap()) as f64,
                     _ => f32::from_le_bytes(self.binary[at..at + 4].try_into().unwrap()) as f64,
+                };
+                // A normalised accessor is a quantised value: the integer
+                // range maps onto [-1, 1] or [0, 1]. Reading it raw would give
+                // 65535 where the position is 1.0.
+                let value = if normalized {
+                    match component_type {
+                        5120 => (raw / 127.0).max(-1.0),
+                        5121 => raw / 255.0,
+                        5122 => (raw / 32767.0).max(-1.0),
+                        5123 => raw / 65535.0,
+                        5125 => raw / 4_294_967_295.0,
+                        _ => raw,
+                    }
+                } else {
+                    raw
                 };
                 values.push(value);
             }

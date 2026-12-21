@@ -46,6 +46,7 @@ fn healthy_claims() -> VerificationClaims {
         delta: 0.05,
         volumetric_ratio: 0.47,
         peak_strain_ceiling: 0.12,
+        min_volumetric_ratio: 0.40,
     }
 }
 

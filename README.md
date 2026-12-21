@@ -23,11 +23,11 @@ The design and the reference implementation in this repository come from the
 Gemini design conversation
 *Assessing Rattle for 3D*
 ("can you write it all?" — *complete reference implementation of PAC Rattle
-(`pac_rattle`) written in Rust*). The nine source files in the [module
-map](#module-map) are that implementation; the sections [Reconciliation with the
-source design](#reconciliation-with-the-source-design) list every place where
-the code had to be adjusted so that it compiles and so that its own documented
-success path is actually reachable.
+(`pac_rattle`) written in Rust*). The nine files of the design are the
+library modules in the [module map](#module-map) plus `src/main.rs`; the
+sections [Reconciliation with the source design](#reconciliation-with-the-source-design)
+list every place where the code had to be adjusted so that it compiles and so
+that its own documented success path is actually reachable.
 
 The library surface, the `pac-rattle-verify` command line tool, the CI
 pipelines, and the pinned toolchain are additions on top of that design: they
@@ -50,7 +50,7 @@ any library rule.
 | `src/lib.rs` | Library root: publishes the modules above as the `pac_rattle` crate. |
 | `src/bin/pac-rattle-verify.rs` | Phase 5 CLI: inspect, verify, audit, and sample generation for `.pratt` certificates. |
 | `tests/cli.rs` | End-to-end tests that drive the `pac-rattle-verify` binary as a subprocess. |
-| `tests/pipeline.rs` | Integration tests for the six-stage certification pipeline and its rejection paths. |
+| `tests/pipeline.rs` | Integration tests for the seven-stage certification pipeline and its rejection paths. |
 | `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
@@ -95,7 +95,7 @@ every PAC claim.
 # Generate a compliant reference humanoid mesh for a quick start.
 pac-rattle-verify generate-sample sample_humanoid.json
 
-# Run the full 6-stage audit and sign the certificate.
+# Run the full 7-stage audit and sign the certificate.
 pac-rattle-verify audit sample_humanoid.json paladin.pratt
 
 # Pretty-print the certificate metadata and claims.
@@ -108,7 +108,7 @@ pac-rattle-verify verify paladin.pratt
 | Command | Effect |
 | --- | --- |
 | `generate-sample <mesh.json>` | Writes a genus-0, watertight humanoid mesh that satisfies the default measurement spec. |
-| `audit <mesh.json> <out.pratt>` | Runs the six audits; writes a signed certificate, or exits non-zero without writing one. |
+| `audit <mesh> <out.pratt>` | Runs the seven audits; writes a signed certificate, or exits non-zero without writing one. |
 | `inspect <file.pratt>` | Prints the asset metadata, the measured dimensions, and the `(ε, δ, α)` bounds each claim was proven under. |
 | `verify <file.pratt>` | Checks the certificate signature and each claim: topology, manifoldness, projection error, deformation strain, and the conformal aesthetic lower bound. |
 
@@ -154,9 +154,12 @@ cargo run --release --example glb_survey -- <directory>
 ```
 
 Against the 2,071 `.glb` files of the GLB Atlas, 1,849 are readable (the rest
-need Draco or meshopt decoding) and **exactly one** would be certified
-outright by the contracts as they stand. The write-up is in
-[`docs/glb-corpus-survey.md`](docs/glb-corpus-survey.md).
+need Draco or meshopt decoding) and **162** would be certified outright once
+their vertices are welded — 501 are watertight and 4,025 of their 10,206 parts
+are genus-0 on their own. Welding matters: a glTF exporter leaves every
+triangle with its own copy of each corner, and without it the Euler
+characteristic measures the vertex layout rather than the shape. The write-up
+is in [`docs/glb-corpus-survey.md`](docs/glb-corpus-survey.md).
 
 ## Structure gallery
 
@@ -262,7 +265,7 @@ messages) is unchanged.
 **Phase 5 additions**
 
 * **Library and binaries.** The design shipped nine files as a single executable.
-  They are now the `pac_rattle` library (`src/lib.rs` plus the nine modules), so
+  They are now the `pac_rattle` library (`src/lib.rs` plus the modules), so
   the reference demo (`src/main.rs`) and the Phase 5 CLI
   (`src/bin/pac-rattle-verify.rs`) drive the same pipeline instead of two
   copies of it.
@@ -312,6 +315,17 @@ messages) is unchanged.
   specification that states the expected shape. See
   [`docs/structure-gallery.md`](docs/structure-gallery.md).
 * `rand` is a PCG-style generator, not a formally verified one.
+* `compute_deformation_strain` averages a strain factor over the mesh's edges,
+  but that factor depends only on the skeleton's joint rotations — not on
+  where the vertices are. The deformation audit therefore measures the pose
+  distribution rather than the mesh's response to it. It is a model of the
+  contract, not a skinning solver.
+* A glTF asset is usually *unwelded*: every triangle carries its own copy of
+  each corner. The topology contracts are statements about the surface, so
+  the loader welds vertices that share a position before they are asked.
+  Without that step the Euler characteristic measures the vertex indexing
+  rather than the shape; see
+  [`docs/glb-corpus-survey.md`](docs/glb-corpus-survey.md).
 * The `pac-rattle-verify` CLI implements the design's Phase 5 surface, but its
   audit command takes the measurement spec, reference silhouette, and calibration
   set from the built-in reference configuration rather than from the command

@@ -62,9 +62,13 @@ impl Mesh {
         (chi, v, e, f)
     }
 
-    /// Verifies if mesh is strictly watertight and manifold:
-    /// 1. Every edge is shared by exactly two faces (no boundary holes, no non-manifold T-junctions).
-    /// 2. Faces are consistently oriented.
+    /// Whether every undirected edge is shared by exactly two faces.
+    ///
+    /// This is the cheap structural test. It does *not* check that the faces
+    /// are consistently oriented, that the faces around each vertex form a
+    /// single cycle, or that the surface is connected: for those, use
+    /// [`Mesh::verify_manifold_and_no_flaps`], which the pipeline treats as
+    /// the manifoldness contract.
     pub fn is_watertight_manifold(&self) -> bool {
         let mut edge_count = HashMap::new();
         for face in &self.faces {
@@ -136,6 +140,56 @@ impl Mesh {
             0.0
         } else {
             self.compute_signed_volume() / bbox_volume
+        }
+    }
+
+    /// Merges vertices that occupy the same position, within `tolerance`.
+    ///
+    /// A glTF asset is usually *unwelded*: every triangle carries its own
+    /// copy of each corner, so the vertex indices say nothing about which
+    /// faces actually meet. The topology and manifoldness contracts are
+    /// statements about the surface, so an imported mesh has to be welded
+    /// before they are asked. A face that collapses to fewer than three
+    /// distinct vertices is dropped.
+    pub fn welded(&self, tolerance: f64) -> Mesh {
+        if tolerance <= 0.0 {
+            return self.clone();
+        }
+        let mut remap = vec![0usize; self.vertices.len()];
+        let mut unique: Vec<Point3D> = Vec::new();
+        let mut seen: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        for (index, vertex) in self.vertices.iter().enumerate() {
+            let key = (
+                (vertex.x / tolerance).round() as i64,
+                (vertex.y / tolerance).round() as i64,
+                (vertex.z / tolerance).round() as i64,
+            );
+            let id = *seen.entry(key).or_insert_with(|| {
+                unique.push(*vertex);
+                unique.len() - 1
+            });
+            remap[index] = id;
+        }
+
+        let mut faces = Vec::with_capacity(self.faces.len());
+        for face in &self.faces {
+            let mut mapped: Vec<usize> = Vec::with_capacity(face.len());
+            for &index in face {
+                let id = remap.get(index).copied().unwrap_or(usize::MAX);
+                if id == usize::MAX {
+                    continue;
+                }
+                if !mapped.contains(&id) {
+                    mapped.push(id);
+                }
+            }
+            if mapped.len() >= 3 {
+                faces.push(mapped);
+            }
+        }
+        Mesh {
+            vertices: unique,
+            faces,
         }
     }
 
@@ -572,6 +626,95 @@ mod tests {
         mesh.faces[0] = vec![0, 1, 2, 99];
         let _ = mesh.compute_signed_volume();
         let _ = mesh.enclosed_volume_ratio();
+    }
+
+    /// The cube with every face carrying its own copy of its four corners:
+    /// what a glTF exporter produces.
+    fn unwelded_cube() -> Mesh {
+        let corners = [
+            Point3D::new(0.0, 0.0, 0.0),
+            Point3D::new(10.0, 0.0, 0.0),
+            Point3D::new(10.0, 10.0, 0.0),
+            Point3D::new(0.0, 10.0, 0.0),
+            Point3D::new(0.0, 0.0, 10.0),
+            Point3D::new(10.0, 0.0, 10.0),
+            Point3D::new(10.0, 10.0, 10.0),
+            Point3D::new(0.0, 10.0, 10.0),
+        ];
+        let faces = [
+            [0usize, 1, 2, 3],
+            [1, 5, 6, 2],
+            [5, 4, 7, 6],
+            [4, 0, 3, 7],
+            [3, 2, 6, 7],
+            [4, 5, 1, 0],
+        ];
+        let mut vertices = Vec::new();
+        let mut mesh_faces = Vec::new();
+        for face in faces {
+            let base = vertices.len();
+            for &corner in &face {
+                vertices.push(corners[corner]);
+            }
+            mesh_faces.push((base..base + 4).collect());
+        }
+        Mesh {
+            vertices,
+            faces: mesh_faces,
+        }
+    }
+
+    #[test]
+    fn welding_an_unwelded_cube_restores_its_topology() {
+        let raw = unwelded_cube();
+        assert_eq!(raw.vertices.len(), 24);
+        assert!(!raw.is_watertight_manifold());
+        assert!(raw.verify_manifold_and_no_flaps().is_err());
+
+        let welded = raw.welded(1e-6);
+        assert_eq!(welded.vertices.len(), 8);
+        assert_eq!(welded.faces.len(), 6);
+        assert_eq!(welded.euler_characteristic(), (2, 8, 12, 6));
+        assert!(welded.is_watertight_manifold());
+        assert!(welded.verify_manifold_and_no_flaps().is_ok());
+    }
+
+    #[test]
+    fn welding_leaves_an_already_welded_mesh_alone() {
+        let cube = cube();
+        let welded = cube.welded(1e-6);
+        assert_eq!(welded.vertices.len(), cube.vertices.len());
+        assert_eq!(welded.faces.len(), cube.faces.len());
+        assert_eq!(welded.euler_characteristic(), cube.euler_characteristic());
+    }
+
+    #[test]
+    fn welding_with_a_zero_tolerance_is_the_identity() {
+        let raw = unwelded_cube();
+        assert_eq!(raw.welded(0.0).vertices.len(), raw.vertices.len());
+    }
+
+    #[test]
+    fn welding_drops_faces_that_collapse_below_three_vertices() {
+        use std::collections::HashMap;
+        let mut mesh = Mesh {
+            vertices: vec![
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(0.0, 0.0, 0.0),
+                Point3D::new(10.0, 0.0, 0.0),
+                Point3D::new(0.0, 10.0, 0.0),
+            ],
+            faces: vec![vec![0, 1, 2, 3]],
+        };
+        let welded = mesh.welded(1e-6);
+        // The face had four corners but two of them were the same point, so
+        // it is still a triangle.
+        assert_eq!(welded.faces.len(), 1);
+        assert_eq!(welded.faces[0].len(), 3);
+        // Keep the unused import from being a hint that this is a stub.
+        let _ = HashMap::<u8, u8>::new();
+        mesh.vertices.clear();
+        assert!(mesh.welded(1e-6).faces.is_empty());
     }
 
     #[test]

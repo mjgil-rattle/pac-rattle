@@ -58,7 +58,7 @@ fn main() {
     let mut failures = Vec::new();
 
     for path in &files {
-        match audit(path) {
+        match audit(&root, path) {
             Ok(row) => rows.push(row),
             Err(error) => failures.push((path.clone(), error)),
         }
@@ -182,7 +182,7 @@ fn main() {
 }
 
 /// Reads one asset and measures it.
-fn audit(path: &Path) -> Result<Row, String> {
+fn audit(root: &Path, path: &Path) -> Result<Row, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let parts = pac_rattle::gltf::load_glb(&bytes)?;
 
@@ -197,21 +197,39 @@ fn audit(path: &Path) -> Result<Row, String> {
             faces.push(face.iter().map(|index| index + offset).collect());
         }
     }
-    let mesh = Mesh { vertices, faces };
+    let raw = Mesh { vertices, faces };
+    // glTF assets are unwelded: every triangle carries its own copy of each
+    // corner, so the indices say nothing about which faces meet. The
+    // topology contracts are statements about the surface, so weld first.
+    let (min_pt, max_pt) = raw.bounding_box();
+    let diagonal = ((max_pt.x - min_pt.x).powi(2)
+        + (max_pt.y - min_pt.y).powi(2)
+        + (max_pt.z - min_pt.z).powi(2))
+    .sqrt();
+    let mesh = raw.welded(diagonal.max(1.0) * 1e-6);
 
     let (chi, _, _, _) = mesh.euler_characteristic();
-    let solid_parts = parts
+    let welded_parts: Vec<Mesh> = parts
         .iter()
-        .filter(|part| part.mesh.is_watertight_manifold())
-        .count();
-    let genus_zero_parts = parts
-        .iter()
-        .filter(|part| {
-            part.mesh.euler_characteristic().0 == 2 && part.mesh.is_watertight_manifold()
+        .map(|part| {
+            let (min_pt, max_pt) = part.mesh.bounding_box();
+            let diagonal = ((max_pt.x - min_pt.x).powi(2)
+                + (max_pt.y - min_pt.y).powi(2)
+                + (max_pt.z - min_pt.z).powi(2))
+            .sqrt();
+            part.mesh.welded(diagonal.max(1.0) * 1e-6)
         })
+        .collect();
+    let solid_parts = welded_parts
+        .iter()
+        .filter(|part| part.is_watertight_manifold())
+        .count();
+    let genus_zero_parts = welded_parts
+        .iter()
+        .filter(|part| part.euler_characteristic().0 == 2 && part.is_watertight_manifold())
         .count();
     Ok(Row {
-        name: display_name(path),
+        name: relative_name(root, path),
         vertices: mesh.vertices.len(),
         triangles: mesh.faces.len(),
         parts: parts.len(),
@@ -239,9 +257,14 @@ fn collect_glb(directory: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A short, readable name for a path.
+/// A short, readable name for a path, relative to the directory the survey
+/// was pointed at when the path is under it.
 fn display_name(path: &Path) -> String {
-    let root = Path::new(".");
+    path.display().to_string()
+}
+
+/// The same, relative to a root directory.
+fn relative_name(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .display()

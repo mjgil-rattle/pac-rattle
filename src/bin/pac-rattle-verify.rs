@@ -44,7 +44,7 @@ fn print_usage() {
         "  pac-rattle-verify verify <file.pratt>           Verify cryptographic signature and PAC claims"
     );
     println!(
-        "  pac-rattle-verify audit <mesh.json> <out.pratt> Run full 6-stage PAC Rattle audit on a 3D mesh and generate a certificate"
+        "  pac-rattle-verify audit <mesh> <out.pratt>      Run the full 7-stage PAC Rattle audit on a mesh or .glb and sign a certificate"
     );
     println!(
         "  pac-rattle-verify generate-sample <mesh.json>   Generate a sample 3D mesh JSON file for testing"
@@ -60,7 +60,7 @@ fn is_glb(bytes: &[u8]) -> bool {
 ///
 /// A glTF binary is a whole model: its primitives are merged into one mesh,
 /// which is what the asset actually is.
-fn load_mesh(path: &str) -> Result<(Mesh, usize), Box<dyn std::error::Error>> {
+fn load_mesh(path: &str) -> Result<(Mesh, usize, bool), Box<dyn std::error::Error>> {
     let bytes = fs::read(path)?;
     if is_glb(&bytes) {
         let parts = pac_rattle::gltf::load_glb(&bytes)?;
@@ -74,11 +74,21 @@ fn load_mesh(path: &str) -> Result<(Mesh, usize), Box<dyn std::error::Error>> {
             }
         }
         let count = parts.len();
-        Ok((Mesh { vertices, faces }, count))
+        let raw = Mesh { vertices, faces };
+        // glTF assets are unwelded: every triangle carries its own copy of
+        // each corner. The topology contracts are statements about the
+        // surface, so weld the vertices that share a position before they
+        // are asked.
+        let (min_pt, max_pt) = raw.bounding_box();
+        let diagonal = ((max_pt.x - min_pt.x).powi(2)
+            + (max_pt.y - min_pt.y).powi(2)
+            + (max_pt.z - min_pt.z).powi(2))
+        .sqrt();
+        Ok((raw.welded(diagonal.max(1.0) * 1e-6), count, true))
     } else {
         let content = String::from_utf8(bytes)?;
         let mesh: Mesh = serde_json::from_str(&content)?;
-        Ok((mesh, 1))
+        Ok((mesh, 1, false))
     }
 }
 
@@ -304,8 +314,8 @@ fn run_inspect(path_str: &str) -> Result<(), Box<dyn std::error::Error>> {
         cert.claims.bradley_terry_win_prob, cert.claims.delta
     );
     println!(
-        "  Volumetric Fill Ratio:       {:.3} (enclosed volume / bounding box)",
-        cert.claims.volumetric_ratio
+        "  Volumetric Fill Ratio:       {:.3} (certified floor: {:.3})",
+        cert.claims.volumetric_ratio, cert.claims.min_volumetric_ratio
     );
     println!(
         "  Peak Strain Ceiling:         {:.4} (L-infinity bound on any single pose)",
@@ -385,16 +395,16 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
         );
     }
 
-    if cert.claims.volumetric_ratio < 0.40 {
+    if cert.claims.volumetric_ratio < cert.claims.min_volumetric_ratio {
         println!(
-            "{}[FAIL] Volumetric fill ratio {:.3} is below the certified floor of 0.40{}",
-            RED, cert.claims.volumetric_ratio, RESET
+            "{}[FAIL] Volumetric fill ratio {:.3} is below the floor the asset was certified against ({:.3}){}",
+            RED, cert.claims.volumetric_ratio, cert.claims.min_volumetric_ratio, RESET
         );
         checks_failed = true;
     } else {
         println!(
-            "{}[PASS] Volumetric integrity holds (fill ratio {:.3} >= 0.40){}",
-            GREEN, cert.claims.volumetric_ratio, RESET
+            "{}[PASS] Volumetric integrity holds (fill ratio {:.3} >= certified floor {:.3}){}",
+            GREEN, cert.claims.volumetric_ratio, cert.claims.min_volumetric_ratio, RESET
         );
     }
 
@@ -439,12 +449,12 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
     }
 }
 
-/// Runs the full 6-stage PAC Rattle audit over a mesh and writes a signed `.pratt`
-/// certificate to disk.
+/// Runs the full 7-stage PAC Rattle audit over a mesh and writes a signed
+/// `.pratt` certificate to disk.
 fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let (mesh, parts) = load_mesh(mesh_path)?;
+    let (mesh, parts, from_gltf) = load_mesh(mesh_path)?;
 
-    let pipeline = if is_glb(&fs::read(mesh_path)?) {
+    let pipeline = if from_gltf {
         println!(
             "Auditing a model of {} primitives against a specification derived from itself.",
             parts

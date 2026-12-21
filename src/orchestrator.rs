@@ -63,9 +63,13 @@ impl PacRattlePipeline {
             )
             .into());
         }
+        // ----------------------------------------------------
+        // Step 2: Strict Manifold, Flap and Junction Audit
+        // ----------------------------------------------------
         println!("[2/7] Manifold and flap audit...");
+        // Reaching this line means the strict audit accepted the surface,
+        // which is the manifoldness contract.
         mesh.verify_manifold_and_no_flaps()?;
-        let is_manifold = true;
         // ----------------------------------------------------
         // Step 3: Deterministic Measurement Verification
         // ----------------------------------------------------
@@ -90,7 +94,7 @@ impl PacRattlePipeline {
         );
         self.spec.verify_volumetric_integrity(mesh)?;
         // ----------------------------------------------------
-        // Step 3: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
+        // Step 5: Statistical Cross-View Projection Consistency (Azuma-McDiarmid)
         // ----------------------------------------------------
         let mut cam_list = Vec::with_capacity(K);
         for _ in 0..K {
@@ -109,7 +113,7 @@ impl PacRattlePipeline {
             mean_proj_err, epsilon, delta
         );
         // ----------------------------------------------------
-        // Step 4: Pose Deformability Verification
+        // Step 6: Pose Deformability Verification
         // ----------------------------------------------------
         let mut pose_list = Vec::with_capacity(P);
         let pose_sampler = sample_natural_pose(&self.rest_skeleton);
@@ -130,7 +134,7 @@ impl PacRattlePipeline {
             max_strain, peak_strain_ceiling, P
         );
         // ----------------------------------------------------
-        // Step 5: Visual Appeal, Bradley-Terry, and Conformal Evaluation
+        // Step 7: Visual Appeal, Bradley-Terry, and Conformal Evaluation
         // ----------------------------------------------------
         let auditor = PerceptualAuditor::new();
         let score = auditor.evaluate_aesthetic_score(0.88, 0.85);
@@ -150,11 +154,11 @@ impl PacRattlePipeline {
             lower_bound, win_prob, margin
         );
         // ----------------------------------------------------
-        // Step 6: Certificate Assembly and Cryptographic Signing
+        // Certificate Assembly and Signing
         // ----------------------------------------------------
         let claims = VerificationClaims {
             euler_characteristic: chi,
-            is_manifold,
+            is_manifold: true,
             height_mm: height,
             width_mm: width,
             depth_mm: depth,
@@ -166,8 +170,9 @@ impl PacRattlePipeline {
             delta,
             volumetric_ratio,
             peak_strain_ceiling,
+            min_volumetric_ratio: self.spec.min_volumetric_ratio,
         };
-        let mesh_hash = format!("SHA256_{:x}", v + e + f);
+        let mesh_hash = crate::crypto_cert::mesh_content_hash(mesh);
         let cert = PrattCertificate::generate(asset_name, &mesh_hash, claims);
         println!("== Verification SUCCESS: Certificate .pratt Generated ==\n");
         Ok(cert)

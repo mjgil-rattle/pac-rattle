@@ -47,9 +47,37 @@ fn a_compliant_asset_is_certified_with_the_expected_claims() {
 fn the_certificate_records_the_evaluator_and_the_asset_name() {
     let certificate = certify(&humanoid_mesh()).unwrap();
     assert_eq!(certificate.metadata.asset_name, "Paladin_Hero_01");
-    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V3.0");
+    assert_eq!(certificate.metadata.evaluator_id, "PAC_RATTLE_AN_TT_V4.0");
     assert!(certificate.metadata.hash_sha256.starts_with("SHA256_"));
+    assert_eq!(certificate.metadata.hash_sha256.len(), 7 + 64);
     assert!(certificate.metadata.timestamp > 0);
+}
+
+#[test]
+fn the_certificate_hash_names_the_geometry_not_the_topology_counts() {
+    // The noisy humanoid has the same vertex edge and face counts as the
+    // reference one, so a hash of the counts would collide.
+    let reference = certify(&humanoid_mesh()).unwrap();
+    let noisy = certify(&noisy_humanoid_mesh()).unwrap();
+    assert_eq!(
+        reference.claims.euler_characteristic,
+        noisy.claims.euler_characteristic
+    );
+    assert_ne!(
+        reference.metadata.hash_sha256, noisy.metadata.hash_sha256,
+        "two different meshes must not share a hash"
+    );
+
+    // And the same mesh always hashes the same way.
+    let again = certify(&humanoid_mesh()).unwrap();
+    assert_eq!(reference.metadata.hash_sha256, again.metadata.hash_sha256);
+}
+
+#[test]
+fn the_certificate_carries_the_floor_it_was_certified_against() {
+    let certificate = certify(&humanoid_mesh()).unwrap();
+    assert_eq!(certificate.claims.min_volumetric_ratio, 0.40);
+    assert!(certificate.claims.volumetric_ratio >= certificate.claims.min_volumetric_ratio);
 }
 
 #[test]

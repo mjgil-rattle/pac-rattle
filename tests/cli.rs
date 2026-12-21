@@ -7,6 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+mod common;
+
 use pac_rattle::crypto_cert::{PrattCertificate, VerificationClaims};
 
 /// Creates a unique scratch directory for one test.
@@ -106,6 +108,44 @@ fn every_command_reports_its_missing_arguments() {
             stderr
         );
     }
+}
+
+#[test]
+fn a_gltf_binary_is_audited_end_to_end() {
+    let dir = scratch_dir("gltf");
+    let model_path = dir.join("box.glb");
+    let cert_path = dir.join("box.pratt");
+    fs::write(&model_path, common::box_glb()).unwrap();
+
+    let output = run_cli(&[
+        "audit",
+        model_path.to_str().unwrap(),
+        cert_path.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "the audit failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(cert_path.is_file(), "the certificate must be written");
+
+    // The certificate must name the asset after the file it came from.
+    let content = fs::read_to_string(&cert_path).unwrap();
+    let cert: pac_rattle::crypto_cert::PrattCertificate = serde_json::from_str(&content).unwrap();
+    assert_eq!(cert.metadata.asset_name, "box");
+    assert!(cert.verify_signature());
+    assert_eq!(cert.claims.euler_characteristic, 2);
+    assert!(cert.claims.is_manifold);
+
+    // And it must pass the verification the CLI performs.
+    let output = run_cli(&["verify", cert_path.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "verify failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

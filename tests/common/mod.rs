@@ -209,6 +209,82 @@ pub fn hollow_open_cube() -> Mesh {
     Mesh { vertices, faces }
 }
 
+/// A glTF binary holding a single closed box, for the CLI's glTF path.
+///
+/// The box is a genus-0 closed surface with eight vertices and twelve edges,
+/// so the topology contracts accept it.
+pub fn box_glb() -> Vec<u8> {
+    let half = 250.0f32;
+    let positions: Vec<[f32; 3]> = vec![
+        [-half, -half, -half],
+        [half, -half, -half],
+        [half, half, -half],
+        [-half, half, -half],
+        [-half, -half, half],
+        [half, -half, half],
+        [half, half, half],
+        [-half, half, half],
+    ];
+    let indices: Vec<u16> = vec![
+        0, 1, 2, 0, 2, 3, // -Z
+        4, 6, 5, 4, 7, 6, // +Z
+        0, 4, 5, 0, 5, 1, // -Y
+        3, 2, 6, 3, 6, 7, // +Y
+        0, 3, 7, 0, 7, 4, // -X
+        1, 5, 6, 1, 6, 2, // +X
+    ];
+
+    let mut binary = Vec::new();
+    for position in &positions {
+        for value in position {
+            binary.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let index_offset = binary.len();
+    for index in &indices {
+        binary.extend_from_slice(&index.to_le_bytes());
+    }
+
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"mode":4}}]}}],
+"accessors":[{{"bufferView":0,"byteOffset":0,"componentType":5126,"type":"VEC3","count":{}}},
+{{"bufferView":1,"byteOffset":0,"componentType":5123,"type":"SCALAR","count":{}}}],
+"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}},
+{{"buffer":0,"byteOffset":{},"byteLength":{}}}],
+"buffers":[{{"byteLength":{}}}]}}"#,
+        positions.len(),
+        indices.len(),
+        positions.len() * 12,
+        index_offset,
+        indices.len() * 2,
+        binary.len(),
+    );
+
+    let mut json_bytes = json.into_bytes();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let mut binary_bytes = binary;
+    while !binary_bytes.len().is_multiple_of(4) {
+        binary_bytes.push(0);
+    }
+
+    let mut out = Vec::new();
+    let total = 12 + 8 + json_bytes.len() + 8 + binary_bytes.len();
+    out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(binary_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    out.extend_from_slice(&binary_bytes);
+    out
+}
+
 /// A closed cube: 8 vertices, 12 edges, 6 faces, genus-0 and watertight.
 pub fn cube_mesh(size: f64) -> Mesh {
     let vertices = vec![

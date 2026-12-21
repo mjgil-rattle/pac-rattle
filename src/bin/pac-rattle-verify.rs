@@ -51,6 +51,66 @@ fn print_usage() {
     );
 }
 
+/// Whether the input is a glTF binary rather than the simple mesh JSON.
+fn is_glb(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"glTF")
+}
+
+/// Loads a mesh from either the simple mesh JSON or a glTF binary.
+///
+/// A glTF binary is a whole model: its primitives are merged into one mesh,
+/// which is what the asset actually is.
+fn load_mesh(path: &str) -> Result<(Mesh, usize), Box<dyn std::error::Error>> {
+    let bytes = fs::read(path)?;
+    if is_glb(&bytes) {
+        let parts = pac_rattle::gltf::load_glb(&bytes)?;
+        let mut vertices = Vec::new();
+        let mut faces = Vec::new();
+        for part in &parts {
+            let offset = vertices.len();
+            vertices.extend(part.mesh.vertices.iter().copied());
+            for face in &part.mesh.faces {
+                faces.push(face.iter().map(|index| index + offset).collect());
+            }
+        }
+        let count = parts.len();
+        Ok((Mesh { vertices, faces }, count))
+    } else {
+        let content = String::from_utf8(bytes)?;
+        let mesh: Mesh = serde_json::from_str(&content)?;
+        Ok((mesh, 1))
+    }
+}
+
+/// Builds a pipeline whose measurement spec and reference silhouette come from
+/// the asset itself.
+///
+/// A production asset is not the reference humanoid, so the dimensional
+/// tolerances and the silhouette are derived from its own geometry. The
+/// volumetric floor is left at zero: it has to be calibrated against the
+/// shape the asset is supposed to have, so it is reported rather than gated.
+fn build_derived_pipeline(mesh: &Mesh) -> PacRattlePipeline {
+    let (min_pt, max_pt) = mesh.bounding_box();
+    let pad = 1.0;
+    let spec = MeasurementSpec {
+        height_mm: Interval::new(max_pt.y - min_pt.y - pad, max_pt.y - min_pt.y + pad),
+        width_mm: Interval::new(max_pt.x - min_pt.x - pad, max_pt.x - min_pt.x + pad),
+        depth_mm: Interval::new(max_pt.z - min_pt.z - pad, max_pt.z - min_pt.z + pad),
+        min_volumetric_ratio: 0.0,
+    };
+    let camera = CameraView::front();
+    let boundary_points = mesh.vertices.iter().map(|v| camera.project(v)).collect();
+    PacRattlePipeline {
+        spec,
+        reference_silhouettes: vec![Silhouette {
+            camera,
+            boundary_points,
+        }],
+        calibration_set: calibration_set(),
+        rest_skeleton: Skeleton::humanoid_rest(),
+    }
+}
+
 /// Builds the reference pipeline: measurement spec, front-view reference silhouette,
 /// conformal calibration set, and the humanoid rest skeleton.
 fn build_reference_pipeline() -> PacRattlePipeline {
@@ -75,17 +135,20 @@ fn build_reference_pipeline() -> PacRattlePipeline {
         ],
     };
 
-    // Nonconformity residuals of the aesthetic scorer against the 3D Arena benchmark.
-    let calibration_scores = vec![0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125];
-    let calibrator = ConformalCalibrator::new(calibration_scores);
-    let rest_skeleton = Skeleton::humanoid_rest();
-
     PacRattlePipeline {
         spec,
         reference_silhouettes: vec![ref_silhouette],
-        calibration_set: calibrator,
-        rest_skeleton,
+        calibration_set: calibration_set(),
+        rest_skeleton: Skeleton::humanoid_rest(),
     }
+}
+
+/// The conformal calibration residuals used by the reference pipeline.
+fn calibration_set() -> ConformalCalibrator {
+    // Nonconformity residuals of the aesthetic scorer against the 3D Arena benchmark.
+    ConformalCalibrator::new(vec![
+        0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.115, 0.125,
+    ])
 }
 
 /// Builds the reference humanoid sample mesh: three quad rings (base, chest, head)
@@ -379,10 +442,17 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
 /// Runs the full 6-stage PAC Rattle audit over a mesh and writes a signed `.pratt`
 /// certificate to disk.
 fn run_audit(mesh_path: &str, out_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let content = fs::read_to_string(mesh_path)?;
-    let mesh: Mesh = serde_json::from_str(&content)?;
+    let (mesh, parts) = load_mesh(mesh_path)?;
 
-    let pipeline = build_reference_pipeline();
+    let pipeline = if is_glb(&fs::read(mesh_path)?) {
+        println!(
+            "Auditing a model of {} primitives against a specification derived from itself.",
+            parts
+        );
+        build_derived_pipeline(&mesh)
+    } else {
+        build_reference_pipeline()
+    };
 
     let asset_name = Path::new(mesh_path)
         .file_stem()

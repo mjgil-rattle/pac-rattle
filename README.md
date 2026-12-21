@@ -54,7 +54,9 @@ any library rule.
 | `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
+| `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
 | `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |
+| `examples/glb_survey.rs` | Surveys a corpus of real `.glb` assets against the contracts. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
@@ -130,6 +132,31 @@ they cover; the integration suites drive the crate the way a consumer does.
 
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
+
+## Real assets
+
+The CLI reads glTF 2.0 binaries as well as the simple mesh JSON:
+
+```bash
+pac-rattle-verify audit model.glb out.pratt
+pac-rattle-verify verify out.pratt
+```
+
+A model is audited against a specification derived from itself — its own
+bounding box and its own front projection — because a production asset is not
+the reference humanoid. The volumetric floor is reported rather than gated,
+since it has to be calibrated against the shape the asset is supposed to have.
+
+`examples/glb_survey.rs` measures a whole corpus:
+
+```bash
+cargo run --release --example glb_survey -- <directory>
+```
+
+Against the 2,071 `.glb` files of the GLB Atlas, 1,849 are readable (the rest
+need Draco or meshopt decoding) and **exactly one** would be certified
+outright by the contracts as they stand. The write-up is in
+[`docs/glb-corpus-survey.md`](docs/glb-corpus-survey.md).
 
 ## Structure gallery
 

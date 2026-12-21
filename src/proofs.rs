@@ -59,6 +59,16 @@ impl PacVerifier {
     }
 }
 
+/// The split-conformal quantile index: `min(ceil((n + 1)(1 - alpha)), n) - 1`.
+///
+/// Separated from [`ConformalCalibrator::compute_quantile`] so the arithmetic
+/// can be checked on its own — by a Kani harness, without a sorted vector.
+/// For `n >= 1` and `alpha` in `[0, 1)` the result is in `[0, n - 1]`.
+pub fn conformal_quantile_index(n: usize, alpha: f64) -> usize {
+    let index_f = ((n as f64 + 1.0) * (1.0 - alpha)).ceil();
+    (index_f as usize).min(n) - 1
+}
+
 /// Calibration data for split-conformal prediction.
 ///
 /// The guarantee is finite-sample and distribution-free **under
@@ -87,8 +97,7 @@ impl ConformalCalibrator {
         if n == 0 {
             return Err("Empty calibration set".into());
         }
-        let index_f = ((n as f64 + 1.0) * (1.0 - alpha)).ceil();
-        let idx = (index_f as usize).min(n) - 1;
+        let idx = conformal_quantile_index(n, alpha);
         Ok(self.calibration_scores[idx])
     }
 

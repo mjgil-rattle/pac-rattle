@@ -3,7 +3,31 @@
 *Should we use Rattle, Lean (with Aeneas), Verus, Creusot, Kani, Dafny, F\* or
 TLA+ — and if so, where?*
 
-Status: preliminary design. Scope: `pac-rattle` (Rust, the auditor) and a companion Python converter that this pipeline is used from.
+Status: **implemented** — phases 0–2 of §5 are in the tree (Kani, Verus,
+proptest); phase 3 (Lean) is not. Scope: `pac-rattle` (Rust, the auditor) and
+a companion Python converter that this pipeline is used from.
+
+## What is in the tree
+
+| Phase | Where | Result |
+| --- | --- | --- |
+| 0 — Kani | `kani/standalone.rs` (4 harnesses) · `scripts/run-kani.sh` | **4 verified, 0 failures** in ~1 s: the conformal index is inside `[0, n-1]`, is the maximum at α=0, is non-increasing in α, and the aesthetic score clamps into `[0,1]` |
+| 1 — Verus | `verus/conformal_contracts.rs` · `scripts/run-verus.sh` | **18 verified, 0 errors**: the integer model of the quantile index — `index ∈ [0, n-1]`, monotone in α, maximum at α=0, and an executable model with the same shape as the `f64` code |
+| 2 — proptest | `tests/proptest_geometry.rs` (9 tests) | volume = side³, winding 1 inside / 0 outside, scale-invariant topology, torus genus 1, welding, interval, quantile index — run in the normal `cargo test` |
+| 3 — Lean | — | not done (optional) |
+
+What the rig already found:
+
+* **Kani**: `0.5 * t + 0.5 * c` overflows to `+inf + -inf = NaN` for extreme
+  finite inputs (`t = 1e308, c = -1e308`) and `f64::clamp` propagates NaN —
+  the harness therefore assumes the sane input range. Two candidate harnesses
+  were dropped as intractable for CBMC: one that built a `Vec<f64>` through
+  an iterator (unwind blow-up) and the Hoeffding `exp` check (98 s, and its
+  failure was a NaN in the harness, not a counterexample).
+* **Verus**: the `f64` code cannot be checked directly (no rounding model in
+  vstd), so the contract is the integer model of `ceil((n+1)(1-α))` and the
+  float implementation is tied to it by the exactness condition stated in the
+  module header.
 
 ## 1. The question, restated
 
@@ -112,9 +136,9 @@ arithmetic of the statistical layer.
 
 | Phase | Work | Effort | Exit criterion |
 | --- | --- | --- | --- |
-| 0 | Kani harnesses for safety of the existing functions | 1 day | `cargo kani` green in CI |
-| 1 | Verus contract module for `proofs`/`core_stats` | 2–3 days | a proof that `quantile_index ∈ [0,n-1]` and monotone |
-| 2 | proptest oracle suite for `geom_mesh` | 1–2 days | random meshes agree with the brute-force oracle |
+| 0 | Kani harnesses for safety of the existing functions | done | 4 harnesses, `scripts/run-kani.sh` (not yet in CI — needs a kani-enabled image) |
+| 1 | Verus contract module for `proofs`/`core_stats` | done | 18 verified: `quantile_index ∈ [0,n-1]` and monotone |
+| 2 | proptest oracle suite for `geom_mesh` | done | 9 property tests, run by `cargo test` |
 | 3 (optional) | Lean 4 statement of the conformal coverage theorem | 1–2 weeks | a machine-checked theorem, a paper appendix |
 | watch | Rattle | — | revisit if a rewrite is ever on the table |
 

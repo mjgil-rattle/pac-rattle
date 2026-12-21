@@ -148,6 +148,13 @@ design on whether to use formal verification tools (Kani, Verus, Lean/Aeneas,
 Creusot, Dafny, F*, TLA+, Rattle) on this crate — what is worth proving, what
 each tool does, and the recommendation.
 
+## Verification rig
+
+The formal-verification rig from [`docs/formal-verification.md`](docs/formal-verification.md)
+is implemented: Kani harnesses (`kani/standalone.rs`, `scripts/run-kani.sh`),
+Verus contracts (`verus/conformal_contracts.rs`, `scripts/run-verus.sh`) and
+property-based oracles (`tests/proptest_geometry.rs`).
+
 ## Roadmap
 
 [`docs/roadmap-v2.md`](docs/roadmap-v2.md) sets out where the crate is, the

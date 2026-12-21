@@ -16,6 +16,7 @@ pub mod generate;
 pub mod geom_mesh;
 pub mod gltf;
 pub mod import;
+pub mod minimal;
 pub mod orchestrator;
 pub mod projection;
 pub mod proofs;

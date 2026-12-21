@@ -57,9 +57,12 @@ any library rule.
 | `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
 | `src/import.rs` | Import layer: format detection, per-part welding, and notes about what the import did. |
 | `src/generate.rs` | Ten procedural designs written against the contracts. |
+| `src/minimal.rs` | Ten minimal closed genus-0 solids. |
 | `examples/structure_gallery.rs` | Generates representative 3D structures and audits each against the pipeline. |
 | `examples/glb_survey.rs` | Surveys a corpus of real `.glb` assets against the contracts. |
 | `examples/from_scratch.rs` | Certifies the ten procedural designs end to end. |
+| `examples/character_audit.rs` | Audits ten complex characters part by part. |
+| `examples/minimal_solids.rs` | Certifies the ten minimal solids. |
 | `docs/structure-gallery.md` | What the gallery shows about the limits of a 2D verified field. |
 
 ## Build, test, run
@@ -186,6 +189,30 @@ cargo run --release --example from_scratch
 
 All ten are certified. [`docs/from-scratch.md`](docs/from-scratch.md) shows
 how the ring-stack lofting works and what each design declares.
+
+## Complex characters and minimal solids
+
+Two more collections sit alongside the from-scratch designs:
+
+* **Ten complex characters**, half from our three.js renders and half
+  downloaded from GitHub, audited **part by part** — the whole-model Euler
+  characteristic of a 90-part character is not a topology judgement.
+  66–102 parts per three.js character are closed genus-0 solids, and every
+  character has a certified solid part. See
+  [`docs/characters.md`](docs/characters.md):
+
+  ```bash
+  cargo run --release --example character_audit -- <models-root>
+  ```
+
+* **Ten minimal solids** — the smallest closed genus-0 polyhedra, 4 to 8
+  vertices — the things a 2D field cannot see (faces, volume, closedness)
+  that the contracts can certify. See
+  [`docs/minimal-solids.md`](docs/minimal-solids.md):
+
+  ```bash
+  cargo run --release --example minimal_solids
+  ```
 
 ## Structure gallery
 

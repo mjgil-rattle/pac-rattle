@@ -47,6 +47,12 @@ fn print_usage() {
         "  pac-rattle-verify audit <mesh> <out.pratt>      Run the full 9-stage PAC Rattle audit on a mesh or .glb and sign a certificate"
     );
     println!(
+        "  pac-rattle-verify report <mesh> [--json]        Non-fatal full topology + per-shell + import-notes report"
+    );
+    println!(
+        "  pac-rattle-verify compare <ref> <cand> [--json] Normalized 3D Chamfer, Hausdorff, and fill-ratio comparison"
+    );
+    println!(
         "  pac-rattle-verify generate-sample <mesh.json>   Generate a sample 3D mesh JSON file for testing"
     );
 }
@@ -223,6 +229,28 @@ fn main() {
             }
             if let Err(e) = run_audit(&args[2], &args[3], args.get(4).map(|s| s.as_str())) {
                 eprintln!("Audit failed: {}", e);
+                process::exit(1);
+            }
+        }
+        "report" => {
+            if args.len() < 3 {
+                eprintln!("Usage: pac-rattle-verify report <mesh> [--json]");
+                process::exit(1);
+            }
+            let as_json = args.iter().any(|a| a == "--json");
+            if let Err(e) = run_report(&args[2], as_json) {
+                eprintln!("Report failed: {}", e);
+                process::exit(1);
+            }
+        }
+        "compare" => {
+            if args.len() < 4 {
+                eprintln!("Usage: pac-rattle-verify compare <ref> <cand> [--json]");
+                process::exit(1);
+            }
+            let as_json = args.iter().any(|a| a == "--json");
+            if let Err(e) = run_compare(&args[2], &args[3], as_json) {
+                eprintln!("Compare failed: {}", e);
                 process::exit(1);
             }
         }
@@ -489,6 +517,74 @@ fn run_audit(
         "{}Successfully wrote signed certificate to {}{}",
         GREEN, out_path, RESET
     );
+    Ok(())
+}
+
+fn run_report(mesh_path: &str, as_json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let imported = load_mesh(mesh_path)?;
+    let mesh = imported.merged();
+    let report = pac_rattle::report::inspect_mesh(&mesh);
+    if as_json {
+        let mut val = serde_json::to_value(&report)?;
+        val["import_notes"] = serde_json::to_value(&imported.notes)?;
+        val["parts"] = serde_json::json!(imported.parts.len());
+        println!("{}", serde_json::to_string_pretty(&val)?);
+    } else {
+        println!(
+            "Mesh: {} (V={}, F={}, chi={}, shells={}, boundary={}, nonmanifold={}, watertight={}, fill={:.3})",
+            mesh_path,
+            report.vertices,
+            report.faces,
+            report.euler_chi,
+            report.shells,
+            report.boundary_edges,
+            report.nonmanifold_edges,
+            report.watertight,
+            report.volumetric_ratio
+        );
+        println!(
+            "Shells: {} total ({} watertight, {} open, {} nonmanifold, {} genus-0)",
+            report.shell_summary.total_shells,
+            report.shell_summary.watertight_shells,
+            report.shell_summary.open_shells,
+            report.shell_summary.nonmanifold_shells,
+            report.shell_summary.genus_zero_shells
+        );
+        if let Some(err) = &report.manifold_error {
+            println!("Manifold: FAIL ({})", err);
+        } else {
+            println!("Manifold: PASS");
+        }
+        for note in &imported.notes {
+            println!("  note: {}", note);
+        }
+    }
+    Ok(())
+}
+
+fn run_compare(
+    ref_path: &str,
+    cand_path: &str,
+    as_json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ref_mesh = load_mesh(ref_path)?.merged();
+    let cand_mesh = load_mesh(cand_path)?.merged();
+    let cmp = pac_rattle::report::compare_meshes(&ref_mesh, &cand_mesh);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&cmp)?);
+    } else {
+        println!(
+            "Compare: chamfer={:.2}% (prec={:.2}%, rec={:.2}%), hausdorff p95={:.2}% / max={:.2}%, fill ref={:.3} vs cand={:.3} (delta={:+.3})",
+            cmp.chamfer_mean_pct,
+            cmp.precision_mean_pct,
+            cmp.recall_mean_pct,
+            cmp.hausdorff_p95_pct,
+            cmp.hausdorff_max_pct,
+            cmp.fill_ratio_ref,
+            cmp.fill_ratio_cand,
+            cmp.fill_ratio_delta
+        );
+    }
     Ok(())
 }
 

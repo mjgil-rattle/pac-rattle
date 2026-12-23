@@ -20,5 +20,6 @@ pub mod minimal;
 pub mod orchestrator;
 pub mod projection;
 pub mod proofs;
+pub mod report;
 pub mod rigging;
 pub mod spec;

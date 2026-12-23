@@ -86,7 +86,7 @@ impl Imported {
     /// the file name: a glTF binary starts with `glTF`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.starts_with(b"glTF") {
-            let scene = gltf::load_glb(bytes)?;
+            let (scene, gltf_notes) = gltf::load_glb_with_notes(bytes)?;
             let raw: Vec<Part> = scene
                 .into_iter()
                 .map(|part| Part {
@@ -94,7 +94,9 @@ impl Imported {
                     mesh: part.mesh,
                 })
                 .collect();
-            Ok(weld_parts(Format::GltfBinary, raw))
+            let mut imported = weld_parts(Format::GltfBinary, raw);
+            imported.notes.extend(gltf_notes);
+            Ok(imported)
         } else if looks_like_stl(bytes) {
             let mesh = load_stl(bytes)?;
             Ok(weld_parts(

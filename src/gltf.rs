@@ -518,9 +518,101 @@ impl GlbDocument {
 
         Ok(Mesh { vertices, faces })
     }
+    /// Summarizes glTF features ignored or approximated during geometry extraction.
+    pub fn metadata_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let skins = self.json.get("skins").and_then(Value::as_array).map_or(0, |a| a.len());
+        if skins > 0 {
+            notes.push(format!(
+                "contains {} skin(s): skinning is not applied, so geometry reflects raw node/bind pose",
+                skins
+            ));
+        }
+        let animations = self
+            .json
+            .get("animations")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        if animations > 0 {
+            notes.push(format!("contains {} animation clip(s) (ignored by static audit)", animations));
+        }
+        if let Some(materials) = self.json.get("materials").and_then(Value::as_array) {
+            let double_sided = materials
+                .iter()
+                .filter(|m| m.get("doubleSided").and_then(Value::as_bool).unwrap_or(false))
+                .count();
+            let unlit = materials
+                .iter()
+                .filter(|m| {
+                    m.get("extensions")
+                        .and_then(|e| e.get("KHR_materials_unlit"))
+                        .is_some()
+                })
+                .count();
+            let specular = materials
+                .iter()
+                .filter(|m| {
+                    m.get("extensions")
+                        .and_then(|e| e.get("KHR_materials_specular"))
+                        .is_some()
+                })
+                .count();
+            if !materials.is_empty() {
+                notes.push(format!(
+                    "materials: {} total ({} doubleSided, {} unlit, {} specular) — textures/colors not audited",
+                    materials.len(),
+                    double_sided,
+                    unlit,
+                    specular
+                ));
+            }
+        }
+        let images = self.json.get("images").and_then(Value::as_array).map_or(0, |a| a.len());
+        if images > 0 {
+            notes.push(format!("contains {} embedded/referenced image texture(s) (ignored)", images));
+        }
+        if let Some(meshes) = self.json.get("meshes").and_then(Value::as_array) {
+            let mut has_uv = 0usize;
+            let mut has_nrm = 0usize;
+            let mut has_col = 0usize;
+            for mesh in meshes {
+                if let Some(prims) = mesh.get("primitives").and_then(Value::as_array) {
+                    for p in prims {
+                        if let Some(attrs) = p.get("attributes") {
+                            if attrs.get("TEXCOORD_0").is_some() {
+                                has_uv += 1;
+                            }
+                            if attrs.get("NORMAL").is_some() {
+                                has_nrm += 1;
+                            }
+                            if attrs.get("COLOR_0").is_some() {
+                                has_col += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if has_uv > 0 || has_nrm > 0 || has_col > 0 {
+                notes.push(format!(
+                    "primitive attributes ignored: {} with TEXCOORD_0, {} with NORMAL, {} with COLOR_0",
+                    has_uv, has_nrm, has_col
+                ));
+            }
+        }
+        notes
+    }
 }
 
 /// Reads a glTF binary file and returns its triangle meshes.
 pub fn load_glb(bytes: &[u8]) -> Result<Vec<SceneMesh>, String> {
     GlbDocument::parse(bytes)?.scene_meshes()
+}
+
+/// Reads a glTF binary file and returns both its meshes and metadata notes.
+pub fn load_glb_with_notes(bytes: &[u8]) -> Result<(Vec<SceneMesh>, Vec<String>), String> {
+    let doc = GlbDocument::parse(bytes)?;
+    let notes = doc.metadata_notes();
+    let meshes = doc.scene_meshes()?;
+    Ok((meshes, notes))
 }

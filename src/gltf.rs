@@ -521,7 +521,11 @@ impl GlbDocument {
     /// Summarizes glTF features ignored or approximated during geometry extraction.
     pub fn metadata_notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        let skins = self.json.get("skins").and_then(Value::as_array).map_or(0, |a| a.len());
+        let skins = self
+            .json
+            .get("skins")
+            .and_then(Value::as_array)
+            .map_or(0, |a| a.len());
         if skins > 0 {
             notes.push(format!(
                 "contains {} skin(s): skinning is not applied, so geometry reflects raw node/bind pose",
@@ -535,12 +539,19 @@ impl GlbDocument {
             .map(|a| a.len())
             .unwrap_or(0);
         if animations > 0 {
-            notes.push(format!("contains {} animation clip(s) (ignored by static audit)", animations));
+            notes.push(format!(
+                "contains {} animation clip(s) (ignored by static audit)",
+                animations
+            ));
         }
         if let Some(materials) = self.json.get("materials").and_then(Value::as_array) {
             let double_sided = materials
                 .iter()
-                .filter(|m| m.get("doubleSided").and_then(Value::as_bool).unwrap_or(false))
+                .filter(|m| {
+                    m.get("doubleSided")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                })
                 .count();
             let unlit = materials
                 .iter()
@@ -568,9 +579,16 @@ impl GlbDocument {
                 ));
             }
         }
-        let images = self.json.get("images").and_then(Value::as_array).map_or(0, |a| a.len());
+        let images = self
+            .json
+            .get("images")
+            .and_then(Value::as_array)
+            .map_or(0, |a| a.len());
         if images > 0 {
-            notes.push(format!("contains {} embedded/referenced image texture(s) (ignored)", images));
+            notes.push(format!(
+                "contains {} embedded/referenced image texture(s) (ignored)",
+                images
+            ));
         }
         if let Some(meshes) = self.json.get("meshes").and_then(Value::as_array) {
             let mut has_uv = 0usize;

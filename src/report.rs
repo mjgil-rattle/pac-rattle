@@ -123,7 +123,11 @@ pub fn inspect_mesh(mesh: &Mesh) -> MeshReport {
     };
     let volumetric_ratio = mesh.enclosed_volume_ratio();
     let (min_pt, max_pt) = mesh.bounding_box();
-    let dimensions = [max_pt.x - min_pt.x, max_pt.y - min_pt.y, max_pt.z - min_pt.z];
+    let dimensions = [
+        max_pt.x - min_pt.x,
+        max_pt.y - min_pt.y,
+        max_pt.z - min_pt.z,
+    ];
 
     let comp_meshes = split_shells(mesh);
     let mut watertight_shells = 0usize;
@@ -203,7 +207,13 @@ fn normalized_sample_points(mesh: &Mesh, target: usize) -> Vec<Point3D> {
     mesh.vertices
         .iter()
         .step_by(step)
-        .map(|p| Point3D::new((p.x - cx) / max_dim, (p.y - cy) / max_dim, (p.z - cz) / max_dim))
+        .map(|p| {
+            Point3D::new(
+                (p.x - cx) / max_dim,
+                (p.y - cy) / max_dim,
+                (p.z - cz) / max_dim,
+            )
+        })
         .collect()
 }
 
@@ -219,7 +229,13 @@ fn normalized_tris(mesh: &Mesh) -> Vec<[Point3D; 3]> {
         .max(max_pt.y - min_pt.y)
         .max(max_pt.z - min_pt.z)
         .max(1e-9);
-    let norm = |p: Point3D| Point3D::new((p.x - cx) / max_dim, (p.y - cy) / max_dim, (p.z - cz) / max_dim);
+    let norm = |p: Point3D| {
+        Point3D::new(
+            (p.x - cx) / max_dim,
+            (p.y - cy) / max_dim,
+            (p.z - cz) / max_dim,
+        )
+    };
     let mut tris = Vec::with_capacity(mesh.faces.len());
     for f in &mesh.faces {
         if f.len() < 3 {
@@ -254,7 +270,11 @@ fn point_to_tri_dist_sq(p: Point3D, tri: &[Point3D; 3]) -> f64 {
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        let q = (a.x + v * ab.0 - p.x, a.y + v * ab.1 - p.y, a.z + v * ab.2 - p.z);
+        let q = (
+            a.x + v * ab.0 - p.x,
+            a.y + v * ab.1 - p.y,
+            a.z + v * ab.2 - p.z,
+        );
         return dot(q, q);
     }
     let cp = (p.x - c.x, p.y - c.y, p.z - c.z);
@@ -266,7 +286,11 @@ fn point_to_tri_dist_sq(p: Point3D, tri: &[Point3D; 3]) -> f64 {
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        let q = (a.x + w * ac.0 - p.x, a.y + w * ac.1 - p.y, a.z + w * ac.2 - p.z);
+        let q = (
+            a.x + w * ac.0 - p.x,
+            a.y + w * ac.1 - p.y,
+            a.z + w * ac.2 - p.z,
+        );
         return dot(q, q);
     }
     let va = d3 * d6 - d5 * d4;

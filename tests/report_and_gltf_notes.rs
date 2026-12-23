@@ -57,8 +57,16 @@ fn compare_identical_cubes_has_zero_chamfer_and_full_fill() {
     let a = cube(2.0, 0.0);
     let b = cube(1.0, 10.0); // shifted and scaled identically in normalized space
     let cmp = compare_meshes(&a, &b);
-    assert!(cmp.chamfer_mean_pct < 0.01, "expected ~0, got {}", cmp.chamfer_mean_pct);
-    assert!(cmp.hausdorff_max_pct < 0.01, "expected ~0, got {}", cmp.hausdorff_max_pct);
+    assert!(
+        cmp.chamfer_mean_pct < 0.01,
+        "expected ~0, got {}",
+        cmp.chamfer_mean_pct
+    );
+    assert!(
+        cmp.hausdorff_max_pct < 0.01,
+        "expected ~0, got {}",
+        cmp.hausdorff_max_pct
+    );
     assert!(cmp.fill_ratio_delta.abs() < 1e-6);
 }
 
@@ -76,12 +84,18 @@ fn cli_report_and_compare_work_with_json() {
         .args(["report", sample_glb.to_str().unwrap(), "--json"])
         .output()
         .expect("run report");
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid json");
     assert!(val["shell_summary"]["total_shells"].as_u64().unwrap() > 1);
     let notes = val["import_notes"].as_array().unwrap();
     assert!(
-        notes.iter().any(|n| n.as_str().unwrap_or("").contains("skin")),
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("skin")),
         "expected skin warning note in {:?}",
         notes
     );
@@ -131,16 +145,29 @@ fn compare_uses_triangle_surface_distance_and_volumetric_iou() {
     // Replace top face [2,3,7],[2,7,6] with 4 triangles meeting at (0.5, 1.0, 0.5)
     b.vertices.push(Point3D::new(0.5, 1.0, 0.5));
     let c = b.vertices.len() - 1;
-    b.faces.retain(|f| !(f == &vec![2, 3, 7] || f == &vec![2, 7, 6]));
+    b.faces
+        .retain(|f| !(f == &vec![2, 3, 7] || f == &vec![2, 7, 6]));
     b.faces.push(vec![2, 3, c]);
     b.faces.push(vec![3, 7, c]);
     b.faces.push(vec![7, 6, c]);
     b.faces.push(vec![6, 2, c]);
 
     let cmp = compare_meshes(&a, &b);
-    assert!(cmp.chamfer_mean_pct < 0.05, "expected ~0 triangle distance, got {}", cmp.chamfer_mean_pct);
-    assert!(cmp.hausdorff_max_pct < 0.05, "expected ~0 max triangle distance, got {}", cmp.hausdorff_max_pct);
-    assert!(cmp.volumetric_iou_pct > 95.0, "expected ~100% vol IoU, got {}", cmp.volumetric_iou_pct);
+    assert!(
+        cmp.chamfer_mean_pct < 0.05,
+        "expected ~0 triangle distance, got {}",
+        cmp.chamfer_mean_pct
+    );
+    assert!(
+        cmp.hausdorff_max_pct < 0.05,
+        "expected ~0 max triangle distance, got {}",
+        cmp.hausdorff_max_pct
+    );
+    assert!(
+        cmp.volumetric_iou_pct > 95.0,
+        "expected ~100% vol IoU, got {}",
+        cmp.volumetric_iou_pct
+    );
 }
 
 #[test]
@@ -149,8 +176,12 @@ fn metadata_notes_reports_color0_attribute() {
     let pos: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let col: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let mut bin = Vec::new();
-    for v in pos { bin.extend_from_slice(&v.to_le_bytes()); }
-    for v in col { bin.extend_from_slice(&v.to_le_bytes()); }
+    for v in pos {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in col {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
     let json = serde_json::json!({
         "asset": { "version": "2.0" },
         "scene": 0,
@@ -168,7 +199,9 @@ fn metadata_notes_reports_color0_attribute() {
         "buffers": [{ "byteLength": 72 }]
     });
     let mut jb = serde_json::to_vec(&json).unwrap();
-    while jb.len() % 4 != 0 { jb.push(b' '); }
+    while !jb.len().is_multiple_of(4) {
+        jb.push(b' ');
+    }
     let mut glb = Vec::new();
     glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
     glb.extend_from_slice(&2u32.to_le_bytes());

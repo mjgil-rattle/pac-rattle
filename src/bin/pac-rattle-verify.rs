@@ -234,22 +234,24 @@ fn main() {
         }
         "report" => {
             if args.len() < 3 {
-                eprintln!("Usage: pac-rattle-verify report <mesh> [--json]");
+                eprintln!("Usage: pac-rattle-verify report <mesh> [--json] [--level-root]");
                 process::exit(1);
             }
             let as_json = args.iter().any(|a| a == "--json");
-            if let Err(e) = run_report(&args[2], as_json) {
+            let level_root = args.iter().any(|a| a == "--level-root");
+            if let Err(e) = run_report(&args[2], as_json, level_root) {
                 eprintln!("Report failed: {}", e);
                 process::exit(1);
             }
         }
         "compare" => {
             if args.len() < 4 {
-                eprintln!("Usage: pac-rattle-verify compare <ref> <cand> [--json]");
+                eprintln!("Usage: pac-rattle-verify compare <ref> <cand> [--json] [--level-root]");
                 process::exit(1);
             }
             let as_json = args.iter().any(|a| a == "--json");
-            if let Err(e) = run_compare(&args[2], &args[3], as_json) {
+            let level_root = args.iter().any(|a| a == "--level-root");
+            if let Err(e) = run_compare(&args[2], &args[3], as_json, level_root) {
                 eprintln!("Compare failed: {}", e);
                 process::exit(1);
             }
@@ -520,8 +522,13 @@ fn run_audit(
     Ok(())
 }
 
-fn run_report(mesh_path: &str, as_json: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let imported = load_mesh(mesh_path)?;
+fn run_report(
+    mesh_path: &str,
+    as_json: bool,
+    level_root: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let imported =
+        pac_rattle::import::Imported::load_with_options(Path::new(mesh_path), level_root)?;
     let mesh = imported.merged();
     let report = pac_rattle::report::inspect_mesh(&mesh);
     if as_json {
@@ -566,9 +573,12 @@ fn run_compare(
     ref_path: &str,
     cand_path: &str,
     as_json: bool,
+    level_root: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ref_mesh = load_mesh(ref_path)?.merged();
-    let cand_mesh = load_mesh(cand_path)?.merged();
+    let ref_mesh =
+        pac_rattle::import::Imported::load_with_options(Path::new(ref_path), level_root)?.merged();
+    let cand_mesh =
+        pac_rattle::import::Imported::load_with_options(Path::new(cand_path), level_root)?.merged();
     let cmp = pac_rattle::report::compare_meshes(&ref_mesh, &cand_mesh);
     if as_json {
         println!("{}", serde_json::to_string_pretty(&cmp)?);

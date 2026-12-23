@@ -54,7 +54,9 @@ any library rule.
 | `tests/properties.rs` | Seeded invariant sweeps over the PRNG, the tail bounds, the conformal calibrator, and the pose ROM. |
 | `tests/mesh_json.rs` | Mesh JSON format tests: round trips, malformed payloads, and dangling face indices. |
 | `tests/common/mod.rs` | Shared deterministic fixtures for the integration suites. |
-| `src/gltf.rs` | glTF 2.0 binary reader: extracts a scene's triangles with the node transforms applied. |
+| `src/gltf.rs` | glTF 2.0 binary reader: extracts scene triangles with node transforms, linear blend skinning (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), and optional `G_root` auto-leveling. |
+| `src/gltf_notes.rs` | Summarizes glTF metadata notes (skinning, animations, materials, textures, and primitive attributes including `COLOR_0`). |
+| `src/report.rs` | Non-fatal topology/shell summary (`micro_shells`, `largest_shell_face_pct`) and normalized mesh comparison (exact point-to-triangle Chamfer/Hausdorff and `24³` volumetric IoU). |
 | `src/import.rs` | Import layer: glTF binary, OBJ, STL and mesh JSON; per-part welding; notes about what the import did. |
 | `src/generate.rs` | Ten procedural designs written against the contracts. |
 | `src/minimal.rs` | Ten minimal closed genus-0 solids. |
@@ -119,6 +121,8 @@ pac-rattle-verify verify paladin.pratt
 | `audit <mesh> <out.pratt> [spec.json]` | Runs the nine audits against a specification (reference, derived for a glTF model, or a spec file); writes a signed certificate, or exits non-zero without writing one. |
 | `inspect <file.pratt>` | Prints the asset metadata, the measured dimensions, and the `(ε, δ, α)` bounds each claim was proven under. |
 | `verify <file.pratt>` | Checks the certificate signature and each claim: topology, manifoldness, projection error, deformation strain, and the conformal aesthetic lower bound. |
+| `report <mesh> [--json] [--level-root]` | Prints a non-fatal full topology, manifoldness, volumetric fill-ratio, and per-shell report (with optional `G_root` auto-leveling and JSON output). |
+| `compare <ref> <cand> [--json] [--level-root]` | Compares two meshes with exact point-to-triangle Chamfer/Hausdorff distances, fill-ratio delta, and `24³` volumetric IoU (with optional `G_root` auto-leveling). |
 
 The audit command uses the reference measurement spec (1800 × 500 × 300mm within
 the documented tolerances), the front-view reference silhouette, the conformal

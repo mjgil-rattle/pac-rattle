@@ -15,6 +15,7 @@ pub mod crypto_cert;
 pub mod generate;
 pub mod geom_mesh;
 pub mod gltf;
+mod gltf_notes;
 pub mod import;
 pub mod minimal;
 pub mod orchestrator;

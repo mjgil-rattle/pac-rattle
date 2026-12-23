@@ -66,8 +66,15 @@ impl Mat4 {
         let translation = read_vec(node.get("translation"), 3, &[0.0, 0.0, 0.0]);
         let scale = read_vec(node.get("scale"), 3, &[1.0, 1.0, 1.0]);
         let rotation = read_vec(node.get("rotation"), 4, &[0.0, 0.0, 0.0, 1.0]);
+        Self::from_trs(
+            [translation[0], translation[1], translation[2]],
+            rotation,
+            [scale[0], scale[1], scale[2]],
+        )
+    }
 
-        // The rotation, as a quaternion, in column-major order.
+    /// Builds a column-major transform from translation, quaternion `(x,y,z,w)`, and scale.
+    pub fn from_trs(translation: [f64; 3], rotation: [f64; 4], scale: [f64; 3]) -> Mat4 {
         let (x, y, z, w) = (rotation[0], rotation[1], rotation[2], rotation[3]);
         let mut m = [0.0f64; 16];
         m[0] = 1.0 - 2.0 * (y * y + z * z);
@@ -81,8 +88,7 @@ impl Mat4 {
         m[10] = 1.0 - 2.0 * (x * x + y * y);
         m[15] = 1.0;
 
-        // Scale the columns, then place the translation.
-        for (column, factor) in [0usize, 1, 2].iter().zip([scale[0], scale[1], scale[2]]) {
+        for (column, factor) in [0usize, 1, 2].iter().zip(scale) {
             for row in 0..3 {
                 m[column * 4 + row] *= factor;
             }
@@ -327,8 +333,18 @@ impl GlbDocument {
         Ok((components, values))
     }
 
-    /// The scene's triangle primitives, with node transforms applied.
+    /// The scene's triangle primitives, with node transforms and skinning applied.
     pub fn scene_meshes(&self) -> Result<Vec<SceneMesh>, String> {
+        self.scene_meshes_internal(false)
+    }
+
+    /// The scene's triangle primitives, with `G_root` auto-leveling, node transforms,
+    /// and skinning applied (matching the Three.js reference capture pose).
+    pub fn scene_meshes_leveled(&self) -> Result<Vec<SceneMesh>, String> {
+        self.scene_meshes_internal(true)
+    }
+
+    fn scene_meshes_internal(&self, level_root: bool) -> Result<Vec<SceneMesh>, String> {
         let nodes = self
             .json
             .get("nodes")
@@ -353,9 +369,6 @@ impl GlbDocument {
                     .map(|index| index as usize)
             });
 
-        let mut out = Vec::new();
-        let mut visited = vec![false; nodes.len()];
-
         let roots: Vec<usize> = match scene_index {
             Some(index) => {
                 let scenes = self.json.get("scenes").and_then(Value::as_array);
@@ -375,17 +388,140 @@ impl GlbDocument {
             None => (0..nodes.len()).collect(),
         };
 
-        for root in roots {
-            self.walk(
+        // Compute optional G_root auto-level override on its parent node.
+        let level_override: Option<(usize, Mat4)> = if level_root {
+            nodes
+                .iter()
+                .position(|n| n.get("name").and_then(Value::as_str) == Some("G_root"))
+                .and_then(|gr_idx| {
+                    let parent_idx = nodes.iter().position(|n| {
+                        n.get("children")
+                            .and_then(Value::as_array)
+                            .is_some_and(|ch| ch.iter().any(|c| c.as_u64() == Some(gr_idx as u64)))
+                    })?;
+                    let gr_rot = read_vec(nodes[gr_idx].get("rotation"), 4, &[0.0, 0.0, 0.0, 1.0]);
+                    let len2 = gr_rot[0] * gr_rot[0]
+                        + gr_rot[1] * gr_rot[1]
+                        + gr_rot[2] * gr_rot[2]
+                        + gr_rot[3] * gr_rot[3];
+                    let inv_q = if len2 > 1e-12 {
+                        [
+                            -gr_rot[0] / len2,
+                            -gr_rot[1] / len2,
+                            -gr_rot[2] / len2,
+                            gr_rot[3] / len2,
+                        ]
+                    } else {
+                        [0.0, 0.0, 0.0, 1.0]
+                    };
+                    let p_scale = read_vec(nodes[parent_idx].get("scale"), 3, &[1.0, 1.0, 1.0]);
+                    Some((
+                        parent_idx,
+                        Mat4::from_trs(
+                            [0.0, 0.0, 0.0],
+                            inv_q,
+                            [p_scale[0], p_scale[1], p_scale[2]],
+                        ),
+                    ))
+                })
+        } else {
+            None
+        };
+
+        // Pass 1: compute global transforms for every node (needed by skins).
+        let mut globals = vec![Mat4::identity(); nodes.len()];
+        let mut visited_g = vec![false; nodes.len()];
+        fn fill_globals(
+            idx: usize,
+            nodes: &[Value],
+            parent: &Mat4,
+            level_override: Option<(usize, Mat4)>,
+            globals: &mut [Mat4],
+            visited: &mut [bool],
+        ) {
+            if idx >= nodes.len() || visited[idx] {
+                return;
+            }
+            visited[idx] = true;
+            let local = match level_override {
+                Some((ov_idx, mat)) if ov_idx == idx => mat,
+                _ => Mat4::from_node(&nodes[idx]),
+            };
+            let world = parent.multiply(&local);
+            globals[idx] = world;
+            if let Some(children) = nodes[idx].get("children").and_then(Value::as_array) {
+                for child in children.iter().filter_map(Value::as_u64) {
+                    fill_globals(
+                        child as usize,
+                        nodes,
+                        &world,
+                        level_override,
+                        globals,
+                        visited,
+                    );
+                }
+            }
+        }
+        for &root in &roots {
+            fill_globals(
                 root,
                 nodes,
-                meshes,
                 &Mat4::identity(),
-                &mut visited,
-                &mut out,
-            )?;
+                level_override,
+                &mut globals,
+                &mut visited_g,
+            );
+        }
+
+        // Pass 2: collect primitive meshes (evaluating LBS skinning when present).
+        let mut out = Vec::new();
+        let mut visited = vec![false; nodes.len()];
+        for root in roots {
+            self.walk(root, nodes, meshes, &globals, &mut visited, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// Reads joint matrices `global[joint] * IBM[joint]` for a glTF skin.
+    fn skin_matrices(&self, skin_index: usize, globals: &[Mat4]) -> Result<Vec<Mat4>, String> {
+        let skin = self
+            .json
+            .get("skins")
+            .and_then(Value::as_array)
+            .and_then(|s| s.get(skin_index))
+            .ok_or_else(|| format!("skin {} does not exist", skin_index))?;
+        let joints: Vec<usize> = skin
+            .get("joints")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("skin {} has no joints", skin_index))?
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|j| j as usize)
+            .collect();
+        let ibms: Option<Vec<f64>> = match skin.get("inverseBindMatrices").and_then(Value::as_u64) {
+            Some(acc_idx) => {
+                let (comps, vals) = self.accessor(acc_idx as usize)?;
+                if comps != 16 {
+                    return Err("skin inverseBindMatrices accessor is not MAT4".to_string());
+                }
+                Some(vals)
+            }
+            None => None,
+        };
+        let mut mats = Vec::with_capacity(joints.len());
+        for (i, &j_node) in joints.iter().enumerate() {
+            let g = globals.get(j_node).copied().unwrap_or_else(Mat4::identity);
+            let ibm = match &ibms {
+                Some(vals) if (i + 1) * 16 <= vals.len() => {
+                    let mut m = [0.0f64; 16];
+                    m.copy_from_slice(&vals[i * 16..(i + 1) * 16]);
+                    Mat4(m)
+                }
+                _ => Mat4::identity(),
+            };
+            mats.push(g.multiply(&ibm));
+        }
+        Ok(mats)
     }
 
     /// Walks the node hierarchy, collecting the primitives it finds.
@@ -394,7 +530,7 @@ impl GlbDocument {
         node_index: usize,
         nodes: &[Value],
         meshes: Option<&Vec<Value>>,
-        parent: &Mat4,
+        globals: &[Mat4],
         visited: &mut Vec<bool>,
         out: &mut Vec<SceneMesh>,
     ) -> Result<(), String> {
@@ -403,9 +539,11 @@ impl GlbDocument {
         }
         visited[node_index] = true;
         let node = &nodes[node_index];
-
-        let local = Mat4::from_node(node);
-        let world = parent.multiply(&local);
+        let world = globals[node_index];
+        let skin_mats = match node.get("skin").and_then(Value::as_u64) {
+            Some(si) => Some(self.skin_matrices(si as usize, globals)?),
+            None => None,
+        };
 
         if let (Some(meshes), Some(mesh_index)) = (meshes, node.get("mesh").and_then(Value::as_u64))
         {
@@ -422,13 +560,11 @@ impl GlbDocument {
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("mesh {} has no primitives", mesh_index))?;
             for primitive in primitives {
-                // Lines and points are not surfaces; they are skipped rather
-                // than treated as a failure.
                 let mode = primitive.get("mode").and_then(Value::as_u64).unwrap_or(4);
                 if !(4..=6).contains(&mode) {
                     continue;
                 }
-                let triangle_mesh = self.primitive_mesh(primitive, &world)?;
+                let triangle_mesh = self.primitive_mesh(primitive, &world, skin_mats.as_deref())?;
                 out.push(SceneMesh {
                     name: name.clone(),
                     mesh: triangle_mesh,
@@ -438,14 +574,19 @@ impl GlbDocument {
 
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             for child in children.iter().filter_map(Value::as_u64) {
-                self.walk(child as usize, nodes, meshes, &world, visited, out)?;
+                self.walk(child as usize, nodes, meshes, globals, visited, out)?;
             }
         }
         Ok(())
     }
 
-    /// Reads one primitive into a triangle mesh.
-    fn primitive_mesh(&self, primitive: &Value, world: &Mat4) -> Result<Mesh, String> {
+    /// Reads one primitive into a triangle mesh (applying LBS skinning if provided).
+    fn primitive_mesh(
+        &self,
+        primitive: &Value,
+        world: &Mat4,
+        skin_mats: Option<&[Mat4]>,
+    ) -> Result<Mesh, String> {
         if let Some(extensions) = primitive.get("extensions") {
             if extensions.get("KHR_draco_mesh_compression").is_some() {
                 return Err("the asset uses Draco compression, which is not supported".to_string());
@@ -467,14 +608,56 @@ impl GlbDocument {
             return Err("the POSITION accessor is not a vec3".to_string());
         }
         let vertex_count = position_values.len() / components;
+
+        let skin_attrs = match (
+            skin_mats,
+            attributes.get("JOINTS_0").and_then(Value::as_u64),
+            attributes.get("WEIGHTS_0").and_then(Value::as_u64),
+        ) {
+            (Some(mats), Some(ji), Some(wi)) => {
+                let (jc, jv) = self.accessor(ji as usize)?;
+                let (wc, wv) = self.accessor(wi as usize)?;
+                if jc >= 4 && wc >= 4 {
+                    Some((mats, jc, jv, wc, wv))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
         let vertices: Vec<Point3D> = (0..vertex_count)
             .map(|index| {
                 let base = index * components;
-                world.transform_point(&Point3D::new(
+                let local = Point3D::new(
                     position_values[base],
                     position_values[base + 1],
                     position_values[base + 2],
-                ))
+                );
+                if let Some((mats, jc, ref jv, wc, ref wv)) = skin_attrs {
+                    let jb = index * jc;
+                    let wb = index * wc;
+                    let mut wsum = 0.0;
+                    for k in 0..4 {
+                        wsum += wv[wb + k];
+                    }
+                    if wsum > 1e-8 {
+                        let (mut sx, mut sy, mut sz) = (0.0, 0.0, 0.0);
+                        for k in 0..4 {
+                            let w = wv[wb + k] / wsum;
+                            if w <= 0.0 {
+                                continue;
+                            }
+                            let j = jv[jb + k].max(0.0) as usize;
+                            let p = mats.get(j).map_or(local, |m| m.transform_point(&local));
+                            sx += p.x * w;
+                            sy += p.y * w;
+                            sz += p.z * w;
+                        }
+                        return Point3D::new(sx, sy, sz);
+                    }
+                }
+                world.transform_point(&local)
             })
             .collect();
 
@@ -520,105 +703,7 @@ impl GlbDocument {
     }
     /// Summarizes glTF features ignored or approximated during geometry extraction.
     pub fn metadata_notes(&self) -> Vec<String> {
-        let mut notes = Vec::new();
-        let skins = self
-            .json
-            .get("skins")
-            .and_then(Value::as_array)
-            .map_or(0, |a| a.len());
-        if skins > 0 {
-            notes.push(format!(
-                "contains {} skin(s): skinning is not applied, so geometry reflects raw node/bind pose",
-                skins
-            ));
-        }
-        let animations = self
-            .json
-            .get("animations")
-            .and_then(Value::as_array)
-            .map(|a| a.len())
-            .unwrap_or(0);
-        if animations > 0 {
-            notes.push(format!(
-                "contains {} animation clip(s) (ignored by static audit)",
-                animations
-            ));
-        }
-        if let Some(materials) = self.json.get("materials").and_then(Value::as_array) {
-            let double_sided = materials
-                .iter()
-                .filter(|m| {
-                    m.get("doubleSided")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                })
-                .count();
-            let unlit = materials
-                .iter()
-                .filter(|m| {
-                    m.get("extensions")
-                        .and_then(|e| e.get("KHR_materials_unlit"))
-                        .is_some()
-                })
-                .count();
-            let specular = materials
-                .iter()
-                .filter(|m| {
-                    m.get("extensions")
-                        .and_then(|e| e.get("KHR_materials_specular"))
-                        .is_some()
-                })
-                .count();
-            if !materials.is_empty() {
-                notes.push(format!(
-                    "materials: {} total ({} doubleSided, {} unlit, {} specular) — textures/colors not audited",
-                    materials.len(),
-                    double_sided,
-                    unlit,
-                    specular
-                ));
-            }
-        }
-        let images = self
-            .json
-            .get("images")
-            .and_then(Value::as_array)
-            .map_or(0, |a| a.len());
-        if images > 0 {
-            notes.push(format!(
-                "contains {} embedded/referenced image texture(s) (ignored)",
-                images
-            ));
-        }
-        if let Some(meshes) = self.json.get("meshes").and_then(Value::as_array) {
-            let mut has_uv = 0usize;
-            let mut has_nrm = 0usize;
-            let mut has_col = 0usize;
-            for mesh in meshes {
-                if let Some(prims) = mesh.get("primitives").and_then(Value::as_array) {
-                    for p in prims {
-                        if let Some(attrs) = p.get("attributes") {
-                            if attrs.get("TEXCOORD_0").is_some() {
-                                has_uv += 1;
-                            }
-                            if attrs.get("NORMAL").is_some() {
-                                has_nrm += 1;
-                            }
-                            if attrs.get("COLOR_0").is_some() {
-                                has_col += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            if has_uv > 0 || has_nrm > 0 || has_col > 0 {
-                notes.push(format!(
-                    "primitive attributes ignored: {} with TEXCOORD_0, {} with NORMAL, {} with COLOR_0",
-                    has_uv, has_nrm, has_col
-                ));
-            }
-        }
-        notes
+        crate::gltf_notes::metadata_notes(&self.json)
     }
 }
 
@@ -632,5 +717,13 @@ pub fn load_glb_with_notes(bytes: &[u8]) -> Result<(Vec<SceneMesh>, Vec<String>)
     let doc = GlbDocument::parse(bytes)?;
     let notes = doc.metadata_notes();
     let meshes = doc.scene_meshes()?;
+    Ok((meshes, notes))
+}
+
+/// Reads a glTF binary file with `G_root` auto-leveling applied and returns meshes and notes.
+pub fn load_glb_leveled_with_notes(bytes: &[u8]) -> Result<(Vec<SceneMesh>, Vec<String>), String> {
+    let doc = GlbDocument::parse(bytes)?;
+    let notes = doc.metadata_notes();
+    let meshes = doc.scene_meshes_leveled()?;
     Ok((meshes, notes))
 }

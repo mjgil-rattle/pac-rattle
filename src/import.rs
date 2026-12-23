@@ -67,8 +67,13 @@ pub struct Imported {
 impl Imported {
     /// Reads an asset file and canonicalises it.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with_options(path, false)
+    }
+
+    /// Reads an asset file, optionally applying `G_root` auto-leveling for glTF binaries.
+    pub fn load_with_options(path: &Path, level_root: bool) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-        let mut imported = Self::from_bytes(&bytes)?;
+        let mut imported = Self::from_bytes_with_options(&bytes, level_root)?;
         if imported.format == Format::MeshJson {
             let stem = path
                 .file_stem()
@@ -85,8 +90,17 @@ impl Imported {
     /// Reads an asset from memory. The format is decided by the bytes, not by
     /// the file name: a glTF binary starts with `glTF`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_bytes_with_options(bytes, false)
+    }
+
+    /// Reads an asset from memory with optional `G_root` auto-leveling.
+    pub fn from_bytes_with_options(bytes: &[u8], level_root: bool) -> Result<Self, String> {
         if bytes.starts_with(b"glTF") {
-            let (scene, gltf_notes) = gltf::load_glb_with_notes(bytes)?;
+            let (scene, gltf_notes) = if level_root {
+                gltf::load_glb_leveled_with_notes(bytes)?
+            } else {
+                gltf::load_glb_with_notes(bytes)?
+            };
             let raw: Vec<Part> = scene
                 .into_iter()
                 .map(|part| Part {

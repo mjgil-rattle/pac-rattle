@@ -7,6 +7,21 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Domain separator prefixed to every signed certificate payload.
+///
+/// Without it, a signature issued for some other serialized tuple could be
+/// replayed as a certificate signature if the bytes happened to match. The
+/// verifier and signer both build the payload through [`PrattCertificate::payload`].
+pub const CERTIFICATE_PAYLOAD_DOMAIN: &[u8] = b"pac-rattle-certificate-v1\0";
+
+/// Upper bounds accepted by the shipped verifier for certificates that claim
+/// to be certified under the project's default PAC policy. A certificate that
+/// asks for a looser tolerance is a downgraded certificate, not a valid one.
+pub const MAX_CERTIFIED_EPSILON: f64 = 0.08;
+pub const MAX_CERTIFIED_DELTA: f64 = 0.05;
+pub const MAX_CERTIFIED_PEAK_STRAIN: f64 = 0.12;
+pub const MIN_CERTIFIED_AESTHETIC_LOWER: f64 = 0.70;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct PrattMetadata {
     pub asset_name: String,
@@ -164,9 +179,15 @@ impl PrattCertificate {
         certificate
     }
 
-    /// The bytes the signature covers: the metadata and the claims, as JSON.
+    /// The bytes the signature covers: a fixed domain separator followed by the
+    /// metadata and claims in a fixed tuple order.
     fn payload(&self) -> Vec<u8> {
-        serde_json::to_vec(&(&self.metadata, &self.claims)).unwrap_or_default()
+        let encoded = serde_json::to_vec(&(&self.metadata, &self.claims))
+            .unwrap_or_else(|_| b"<unserializable>".to_vec());
+        let mut payload = Vec::with_capacity(CERTIFICATE_PAYLOAD_DOMAIN.len() + encoded.len());
+        payload.extend_from_slice(CERTIFICATE_PAYLOAD_DOMAIN);
+        payload.extend_from_slice(&encoded);
+        payload
     }
 
     /// Verifies the Ed25519 signature against the public key the certificate
@@ -196,6 +217,127 @@ impl PrattCertificate {
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
+}
+
+/// Checks the semantic and policy claims carried by a signed certificate.
+///
+/// The signature establishes that these values were signed; this function
+/// establishes that they are the values the verifier is willing to accept.
+/// In particular it rejects non-finite values, out-of-range parameters, and
+/// certificates whose `(ε, δ)` or strain limits were relaxed beyond the
+/// published policy (a downgrade attack).
+pub fn validate_claims(claims: &VerificationClaims) -> Result<(), String> {
+    let numeric_fields = [
+        claims.height_mm,
+        claims.width_mm,
+        claims.depth_mm,
+        claims.max_projection_error,
+        claims.max_deformation_strain,
+        claims.aesthetic_conformal_lower,
+        claims.bradley_terry_win_prob,
+        claims.epsilon,
+        claims.delta,
+        claims.volumetric_ratio,
+        claims.peak_strain_ceiling,
+        claims.min_volumetric_ratio,
+        claims.min_wall_thickness_mm,
+    ];
+    if numeric_fields.iter().any(|value| !value.is_finite()) {
+        return Err("Certificate contains a non-finite numeric claim".to_string());
+    }
+    if claims.euler_characteristic != 2 {
+        return Err(format!(
+            "Non-genus-0 topology (chi = {}, expected 2)",
+            claims.euler_characteristic
+        ));
+    }
+    if !claims.is_manifold {
+        return Err("Geometry is non-manifold or has boundary holes".to_string());
+    }
+    if claims.genus != 0 || claims.boundary_edges != 0 || claims.nonmanifold_edges != 0 {
+        return Err("Certificate topology claims are not a closed genus-0 manifold".to_string());
+    }
+    if claims.shells == 0 {
+        return Err("Certificate claims zero closed shells".to_string());
+    }
+    if claims.epsilon <= 0.0 || claims.epsilon > MAX_CERTIFIED_EPSILON {
+        return Err(format!(
+            "Certificate epsilon {} is outside the accepted (0, {}] policy",
+            claims.epsilon, MAX_CERTIFIED_EPSILON
+        ));
+    }
+    if claims.delta <= 0.0 || claims.delta > MAX_CERTIFIED_DELTA {
+        return Err(format!(
+            "Certificate delta {} is outside the accepted (0, {}] policy",
+            claims.delta, MAX_CERTIFIED_DELTA
+        ));
+    }
+    if claims.peak_strain_ceiling <= 0.0
+        || claims.peak_strain_ceiling > MAX_CERTIFIED_PEAK_STRAIN
+        || claims.peak_strain_ceiling > claims.epsilon * 1.5
+    {
+        return Err(format!(
+            "Peak strain ceiling {} exceeds the accepted policy ({} or 1.5 * epsilon)",
+            claims.peak_strain_ceiling, MAX_CERTIFIED_PEAK_STRAIN
+        ));
+    }
+    if claims.max_projection_error < 0.0 || claims.max_projection_error > claims.epsilon {
+        return Err(format!(
+            "Projection error {} exceeds epsilon {}",
+            claims.max_projection_error, claims.epsilon
+        ));
+    }
+    if claims.max_deformation_strain < 0.0 || claims.max_deformation_strain > claims.epsilon {
+        return Err(format!(
+            "Deformation strain {} exceeds epsilon {}",
+            claims.max_deformation_strain, claims.epsilon
+        ));
+    }
+    if claims.max_deformation_strain > claims.peak_strain_ceiling {
+        return Err(format!(
+            "Peak strain {} exceeds the certified ceiling {}",
+            claims.max_deformation_strain, claims.peak_strain_ceiling
+        ));
+    }
+    if claims.min_volumetric_ratio < 0.0 || claims.min_volumetric_ratio > 1.0 + 1e-9 {
+        return Err(format!(
+            "Volumetric floor {} is outside [0, 1]",
+            claims.min_volumetric_ratio
+        ));
+    }
+    if claims.volumetric_ratio < 0.0 || claims.volumetric_ratio > 1.0 + 1e-9 {
+        return Err(format!(
+            "Volumetric fill ratio {} is outside [0, 1]",
+            claims.volumetric_ratio
+        ));
+    }
+    if claims.volumetric_ratio < claims.min_volumetric_ratio {
+        return Err(format!(
+            "Volumetric fill ratio {} is below the certified floor {}",
+            claims.volumetric_ratio, claims.min_volumetric_ratio
+        ));
+    }
+    if claims.aesthetic_conformal_lower < MIN_CERTIFIED_AESTHETIC_LOWER
+        || claims.aesthetic_conformal_lower > 1.0 + 1e-9
+    {
+        return Err(format!(
+            "Aesthetic conformal lower bound {} is outside [{}, 1]",
+            claims.aesthetic_conformal_lower, MIN_CERTIFIED_AESTHETIC_LOWER
+        ));
+    }
+    if !(0.0..=1.0 + 1e-9).contains(&claims.bradley_terry_win_prob) {
+        return Err(format!(
+            "Bradley-Terry win probability {} is outside [0, 1]",
+            claims.bradley_terry_win_prob
+        ));
+    }
+    if claims.min_wall_thickness_mm < 0.0 {
+        return Err(format!(
+            "Minimum wall thickness {} is negative",
+            claims.min_wall_thickness_mm
+        ));
+    }
+    Ok(())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -298,6 +440,56 @@ mod tests {
             claims(),
         );
         cert.claims.height_mm = 1.0;
+        assert!(!cert.verify_signature());
+    }
+
+    #[test]
+    fn healthy_claims_satisfy_the_verifier_policy() {
+        assert!(validate_claims(&claims()).is_ok());
+    }
+
+    #[test]
+    fn downgraded_parameters_are_rejected_after_signature_verification() {
+        for mutate in [
+            Box::new(|claims: &mut VerificationClaims| claims.epsilon = 0.5)
+                as Box<dyn Fn(&mut VerificationClaims)>,
+            Box::new(|claims| claims.delta = 0.5),
+            Box::new(|claims| claims.peak_strain_ceiling = 0.5),
+            Box::new(|claims| claims.aesthetic_conformal_lower = 0.69),
+        ] {
+            let mut bad = claims();
+            mutate(&mut bad);
+            let cert = PrattCertificate::generate(
+                &IssuerKey::development(),
+                "Downgraded",
+                "SHA256_36",
+                "SHA256_spec",
+                bad,
+            );
+            assert!(cert.verify_signature(), "the forged certificate is signed");
+            assert!(validate_claims(&cert.claims).is_err());
+        }
+    }
+
+    #[test]
+    fn non_finite_claims_and_malformed_signatures_are_rejected() {
+        let mut nan_claims = claims();
+        nan_claims.max_projection_error = f64::NAN;
+        assert!(validate_claims(&nan_claims).is_err());
+
+        let mut cert = PrattCertificate::generate(
+            &IssuerKey::development(),
+            "Paladin_Hero_01",
+            "SHA256_36",
+            "SHA256_spec",
+            claims(),
+        );
+        cert.metadata.signer = "00".repeat(31);
+        assert!(!cert.verify_signature());
+        cert.metadata.signer = IssuerKey::development().public_key_hex();
+        cert.signature = "00".repeat(63);
+        assert!(!cert.verify_signature());
+        cert.signature = "zz".repeat(64);
         assert!(!cert.verify_signature());
     }
 

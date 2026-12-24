@@ -349,6 +349,15 @@ fn run_verify(path_str: &str) -> Result<bool, Box<dyn std::error::Error>> {
     }
     println!("{}[PASS] Cryptographic signature is VALID.{}", GREEN, RESET);
 
+    if let Err(reason) = pac_rattle::crypto_cert::validate_claims(&cert.claims) {
+        println!("{}[FAIL] {}{}", RED, reason, RESET);
+        println!(
+            "{}[FAIL] === VERIFICATION FAILED: One or more PAC claims violated ==={}",
+            RED, RESET
+        );
+        return Ok(false);
+    }
+
     let mut checks_failed = false;
 
     if cert.claims.euler_characteristic != 2 {

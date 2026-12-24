@@ -19,6 +19,11 @@ payload.
 
 ## Provenance
 
+> **Name note.** This project is *PAC Rattle* (`pac-rattle`, probabilistic
+> auditing contracts). It is unrelated to Anthropic's Rattle, a SIMD/float
+> language used for other verification work. The shared word "Rattle" is a
+> coincidence.
+
 The design and the reference implementation in this repository come from the
 Gemini design conversation
 *Assessing Rattle for 3D*
@@ -156,11 +161,17 @@ each tool does, and the recommendation.
 
 The formal-verification rig from [`docs/formal-verification.md`](docs/formal-verification.md)
 is implemented: Kani harnesses (`kani/standalone.rs`, `scripts/run-kani.sh`),
-Verus contracts (`verus/conformal_contracts.rs`, `scripts/run-verus.sh`) and
-property-based oracles (`tests/proptest_geometry.rs`).
+Verus contracts (`verus/conformal_contracts.rs`, `scripts/run-verus.sh`),
+property-based oracles (`tests/proptest_geometry.rs`), and a Dafny model of the
+shipped certificate signer/verifier and policy gates
+(`proof/CertificateVerifier.dfy`, `scripts/verify-dafny.sh`). The shipped
+verifier (`pac-rattle-verify verify` and the MCP verify tool) also rejects
+downgraded certificates whose signed `(ε, δ, α)`-derived bounds or claims fall
+outside the published policy, and rejects non-finite claim values.
 
 ```bash
-scripts/demo-rig.sh          # all three layers, with transcripts
+scripts/demo-rig.sh          # the existing Rust proof rig, with transcripts
+scripts/verify-dafny.sh      # the certificate-verifier Dafny model
 ```
 
 [`docs/verification-demo.md`](docs/verification-demo.md) shows what each layer

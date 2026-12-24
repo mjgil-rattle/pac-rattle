@@ -140,12 +140,15 @@ arithmetic of the statistical layer.
 | 1 | Verus contract module for `proofs`/`core_stats` | done | 18 verified: `quantile_index ∈ [0,n-1]` and monotone |
 | 2 | proptest oracle suite for `geom_mesh` | done | 9 property tests, run by `cargo test` |
 | 3 (optional) | Lean 4 statement of the conformal coverage theorem | 1–2 weeks | a machine-checked theorem, a paper appendix |
+| 4 | Dafny model of the certificate signer/verifier, payload domain separation, malformed signatures, and downgrade rejection | done | `proof/CertificateVerifier.dfy`, `scripts/verify-dafny.sh` |
 | watch | Rattle | — | revisit if a rewrite is ever on the table |
 
 ## 6. Decision
 
 **Use Kani now, Verus for the statistical core, Lean only for the paper's
-theorem. Skip Dafny, F\*, Creusot and TLA+ for this codebase, and treat
-Rattle as a future implementation-language option rather than a verification
-tool.** For the geometry itself the highest-value investment is exact
-predicates and property-based oracles, not a prover.
+theorem. Skip Dafny, F\*, Creusot and TLA+ for the numeric/geometry core, and
+treat Rattle as a future implementation-language option rather than a
+verification tool.** One exception was later added: the certificate
+verifier/signer policy gate is small enough to model in Dafny
+(`proof/CertificateVerifier.dfy`). For the geometry itself the highest-value
+investment is exact predicates and property-based oracles, not a prover.

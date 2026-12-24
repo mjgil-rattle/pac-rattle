@@ -489,6 +489,21 @@ fn verify_rejects_each_violated_claim_even_with_a_valid_signature() {
             Box::new(|claims: &mut VerificationClaims| claims.aesthetic_conformal_lower = 0.1),
             "Aesthetic conformal lower bound",
         ),
+        (
+            "epsilon-downgrade",
+            Box::new(|claims: &mut VerificationClaims| claims.epsilon = 0.5),
+            "Certificate epsilon",
+        ),
+        (
+            "delta-downgrade",
+            Box::new(|claims: &mut VerificationClaims| claims.delta = 0.5),
+            "Certificate delta",
+        ),
+        (
+            "volumetric-floor",
+            Box::new(|claims: &mut VerificationClaims| claims.volumetric_ratio = 0.1),
+            "Volumetric fill ratio",
+        ),
     ];
 
     for (label, mutate, expected) in cases {

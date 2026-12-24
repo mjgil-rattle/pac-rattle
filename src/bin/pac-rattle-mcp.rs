@@ -168,19 +168,13 @@ fn tool_verify(arguments: &Value) -> Result<String, String> {
     let text = std::fs::read_to_string(cert_path).map_err(|error| error.to_string())?;
     let certificate: PrattCertificate =
         serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "{} (signature {})",
-        if certificate.verify_signature() {
-            "VALID"
-        } else {
-            "INVALID"
-        },
-        if certificate.verify_signature() {
-            "valid"
-        } else {
-            "invalid"
-        }
-    ))
+    let signature_valid = certificate.verify_signature();
+    let claims_result = pac_rattle::crypto_cert::validate_claims(&certificate.claims);
+    Ok(match (signature_valid, claims_result) {
+        (true, Ok(())) => "VALID (signature valid, claims satisfy policy)".to_string(),
+        (false, _) => "INVALID (signature invalid)".to_string(),
+        (true, Err(reason)) => format!("INVALID (signature valid, rejected: {})", reason),
+    })
 }
 
 fn tool_inspect(arguments: &Value) -> Result<String, String> {

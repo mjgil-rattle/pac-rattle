@@ -151,6 +151,10 @@ they cover; the integration suites drive the crate the way a consumer does.
 | `tests/properties.rs` | Seeded sweeps: the PRNG is reproducible and stays in range, sample complexity grows as the requirement tightens, the conformal quantile is monotone in `α`, the Bradley-Terry probabilities complement, every natural pose stays inside the certified strain tolerance, and the projection audit accepts a matching asset across many camera sets. |
 | `tests/mesh_json.rs` | The mesh JSON format: lossless round trips, readable rejections of malformed payloads, and the distinction between a parse error and a semantically dangling face index. |
 | `tests/cli.rs` | The binary as a subprocess: every command, the exit codes, the missing-argument and missing-file paths, the full certification loop, tamper detection, and each violated claim checked independently of the signature. |
+| `tests/gltf.rs` | The glTF 2.0 binary reader: node transforms, primitives, indices, and malformed inputs built as real small binaries. |
+| `tests/gltf_skinning_and_leveling.rs` | Linear blend skinning (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`) and `G_root` auto-leveling notes. |
+| `tests/report_and_gltf_notes.rs` | Non-fatal report and comparison output, micro-shells, and import notes. |
+| `tests/proptest_geometry.rs` | Property-based oracles for volume, winding number, genus, scale invariance, welding, and the conformal quantile index. |
 
 Every fixture in `tests/common/mod.rs` is deterministic, so a failing assertion
 always points at the behaviour under test rather than at a flaky input.
@@ -307,17 +311,25 @@ at the same depth — and PAC Rattle certifies both of them, because none of its
 deterministic contracts asks whether a body is solid.
 
 ## Continuous integration
-  
-  GitHub Actions (`.github/workflows/ci.yml`) runs the gates — format check,
-  `clippy -D warnings`, tests, release build, and an end-to-end smoke test of the
-  CLI — in parallel `lint`, `test`, and `build` jobs on push and pull requests to
-  `main`.
-  
-  The workflow pins the toolchain to the version in `rust-toolchain.toml`. That
-  pin is load-bearing rather than cosmetic: the certificate signature is a digest
-  over the `Debug` rendering of the claims payload, so the compiler version is
-  part of the artifact contract.
-  
+
+GitHub Actions runs the gates on every push and pull request to `main`, and on
+manual dispatch (`.github/workflows/ci.yml`):
+
+* `lint` — `cargo fmt --all -- --check` and
+  `cargo clippy --locked --all-targets --all-features -- -D warnings`.
+* `test` — `cargo test --locked --all-targets` and `cargo test --locked --doc`
+  in both debug and release profiles.
+* `build` — a release build of all targets, an end-to-end smoke test of the
+  `pac-rattle-verify` CLI, and the deterministic examples (`structure_gallery`,
+  `from_scratch`, `minimal_solids`, `bob_gaps`).
+* `proof` — verifies the Dafny model of the certificate signer/verifier
+  (`proof/CertificateVerifier.dfy`) with Dafny 4.11.0 and z3.
+
+The workflow pins the toolchain to the version in `rust-toolchain.toml`. That
+pin is load-bearing rather than cosmetic: the certificate signature is a digest
+over the `Debug` rendering of the claims payload, so the compiler version is
+part of the artifact contract.
+
 ## Verification pipeline
 
 The pipeline in `src/orchestrator.rs` runs nine audits in order and refuses to

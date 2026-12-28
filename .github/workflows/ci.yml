@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,6 +55,11 @@ jobs:
           cargo test --locked --all-targets
           cargo test --locked --doc
 
+      - name: Run tests in release mode
+        run: |
+          cargo test --locked --release --all-targets
+          cargo test --locked --release --doc
+
   build:
     name: Build release binaries
     runs-on: ubuntu-latest
@@ -67,7 +73,7 @@ jobs:
         uses: swatinem/rust-cache@v2
 
       - name: Build release
-        run: cargo build --locked --release
+        run: cargo build --locked --release --all-targets
 
       - name: Smoke test the verification CLI
         run: |
@@ -76,5 +82,29 @@ jobs:
           ./target/release/pac-rattle-verify inspect paladin.pratt
           ./target/release/pac-rattle-verify verify paladin.pratt
 
-      - name: Run the structure gallery
-        run: cargo run --release --example structure_gallery
+      - name: Run the deterministic examples
+        run: |
+          cargo run --locked --release --example structure_gallery
+          cargo run --locked --release --example from_scratch
+          cargo run --locked --release --example minimal_solids
+          cargo run --locked --release --example bob_gaps
+
+  proof:
+    name: Verify Dafny model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install Dafny and z3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          dotnet tool install Dafny --version 4.11.0 --tool-path /tmp/dafny
+
+      - name: Verify the certificate-verifier model
+        run: DAFNY=/tmp/dafny/dafny DAFNY_SOLVER=/usr/bin/z3 bash scripts/verify-dafny.sh

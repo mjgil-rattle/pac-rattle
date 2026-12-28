@@ -1,5 +1,11 @@
 # PAC Rattle
 
+[![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
+[![Rust 1.94.1](https://img.shields.io/badge/rust-1.94.1-orange.svg)](rust-toolchain.toml)
+[![CI](https://github.com/mjgil-rattle/pac-rattle/actions/workflows/ci.yml/badge.svg)](https://github.com/mjgil-rattle/pac-rattle/actions/workflows/ci.yml)
+
+Repository: <https://github.com/mjgil-rattle/pac-rattle>
+
 Verified probabilistic auditing for procedurally generated 3D assets.
 
 PAC Rattle pairs two kinds of guarantees in one pipeline:
@@ -25,10 +31,9 @@ payload.
 > coincidence.
 
 The design and the reference implementation in this repository come from the
-Gemini design conversation
-*Assessing Rattle for 3D*
-("can you write it all?" — *complete reference implementation of PAC Rattle
-(`pac_rattle`) written in Rust*). The nine files of the design are the
+Gemini design conversation *Assessing Rattle for 3D* ("can you write it all?" —
+*complete reference implementation of PAC Rattle (`pac_rattle`) written in
+Rust*). The nine files of the design are the
 library modules in the [module map](#module-map) plus `src/main.rs`; the
 sections [Reconciliation with the source design](#reconciliation-with-the-source-design)
 list every place where the code had to be adjusted so that it compiles and so

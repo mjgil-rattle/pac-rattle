@@ -3,6 +3,8 @@ name = "pac-rattle"
 version = "0.1.0"
 edition = "2021"
 description = "PAC Rattle: deterministic geometry audits plus PAC-style statistical contracts and .pratt certificates for procedurally generated 3D assets"
+license = "0BSD"
+repository = "https://github.com/mjgil-rattle/pac-rattle"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -198,8 +198,12 @@ robust arrangements, neural SDFs, human-preference models), the v2 design
 `pac-rattle-mcp` speaks JSON-RPC 2.0 over stdio, one message per line, with
 three tools: `pac_rattle_audit` (run the nine contracts and return the
 certificate summary, optionally writing the `.pratt`), `pac_rattle_verify` and
-`pac_rattle_inspect`. An agent can audit an asset and read the verdict without
-a shell:
+`pac_rattle_inspect`. Every tool returns a concise text block plus
+`structuredContent` with the same fields (`certified`, `claims`,
+`signature_valid`, `valid`, ...), so an agent can consume the verdict without
+parsing prose; `tools/list` documents every argument. The server caches
+imported meshes and their derived pipelines by path, size and modification
+time, so repeated audits of the same asset skip the import.
 
 ```bash
 cargo build --release --bin pac-rattle-mcp

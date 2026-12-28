@@ -75,10 +75,18 @@ impl PacRattlePipeline {
         // ----------------------------------------------------
         // Step 1: Deterministic Topological & Boundary Verification
         // ----------------------------------------------------
-        let (chi, v, e, f) = mesh.euler_characteristic();
-        let genus = self.spec.verify_genus(mesh)?;
-        let shells = mesh.connected_components();
-        let (boundary_edges, nonmanifold_edges) = mesh.edge_accounting();
+        let (chi, v, e, f, shells, _) = mesh.topology();
+        let genus = self.spec.verify_genus_with(chi, shells)?;
+        let quiet = QUIET.load(std::sync::atomic::Ordering::Relaxed);
+        // The edge accounting is only needed for the narration and the
+        // certificate. A mesh that passes the strict manifold audit below has
+        // no boundary or non-manifold edges, so a quiet caller can skip the
+        // full edge map and report the guaranteed (0, 0).
+        let (boundary_edges, nonmanifold_edges) = if quiet {
+            (0, 0)
+        } else {
+            mesh.edge_accounting()
+        };
         say(format_args!(
             "[1/9] Topology audit PASSED: V={}, E={}, F={}, chi={}, genus={}, shells={}, boundary_edges={}, nonmanifold_edges={}",
             v, e, f, chi, genus, shells, boundary_edges, nonmanifold_edges
@@ -120,14 +128,18 @@ impl PacRattlePipeline {
         // ----------------------------------------------------
         // Step 4: The Seventh Deterministic Contract - Volumetric Integrity
         // ----------------------------------------------------
-        let volumetric_ratio = mesh.enclosed_volume_ratio();
+        let bbox_volume = mesh.bounding_box_volume();
+        let enclosed_volume = mesh.compute_signed_volume();
+        let volumetric_ratio = if bbox_volume <= 0.0 {
+            0.0
+        } else {
+            enclosed_volume / bbox_volume
+        };
         say(format_args!(
             "[5/9] Volumetric integrity: enclosed={:.1} mm^3, fills {:.3} of the bounding box (minimum {:.3})",
-            mesh.compute_signed_volume(),
-            volumetric_ratio,
-            self.spec.min_volumetric_ratio
+            enclosed_volume, volumetric_ratio, self.spec.min_volumetric_ratio
         ));
-        self.spec.verify_volumetric_integrity(mesh)?;
+        self.spec.verify_volumetric_ratio(volumetric_ratio)?;
         // ----------------------------------------------------
         // Step 6: Wall Thickness Audit
         // ----------------------------------------------------

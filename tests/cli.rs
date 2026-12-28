@@ -190,6 +190,10 @@ fn the_mcp_server_audits_and_verifies_over_stdio() {
                 r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pac_rattle_verify","arguments":{{"cert_path":"{}"}}}}}}"#,
                 cert_path.display()
             ),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"pac_rattle_inspect","arguments":{{"cert_path":"{}"}}}}}}"#,
+                cert_path.display()
+            ),
         ];
         for request in requests {
             writeln!(stdin, "{}", request).unwrap();
@@ -225,16 +229,102 @@ fn the_mcp_server_audits_and_verifies_over_stdio() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     assert!(tools.contains(&"pac_rattle_audit"));
+    // Every tool advertises what each argument means.
+    for tool in messages[1]["result"]["tools"].as_array().unwrap() {
+        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        for (name, schema) in properties {
+            assert!(
+                schema["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.is_empty()),
+                "{} parameter {} has no description",
+                tool["name"],
+                name
+            );
+        }
+    }
     let audit = messages[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(audit.contains("CERTIFIED"), "audit said: {}", audit);
+    let audit_structured = &messages[2]["result"]["structuredContent"];
+    assert_eq!(audit_structured["certified"], true);
+    assert_eq!(audit_structured["signature_valid"], true);
+    assert_eq!(audit_structured["claims"]["euler_characteristic"], 2);
+    assert_eq!(audit_structured["claims"]["genus"], 0);
     let verify = messages[3]["result"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(verify.starts_with("VALID"), "verify said: {}", verify);
+    let verify_structured = &messages[3]["result"]["structuredContent"];
+    assert_eq!(verify_structured["valid"], true);
+    assert_eq!(verify_structured["signature_valid"], true);
+    assert_eq!(verify_structured["claims_valid"], true);
+    let inspect = messages[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let inspected: serde_json::Value = serde_json::from_str(inspect).unwrap();
+    assert_eq!(inspected["euler_characteristic"], 2);
+    assert_eq!(
+        messages[4]["result"]["structuredContent"]["claims"]["euler_characteristic"],
+        2
+    );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_mcp_server_reports_parse_errors_and_ignores_notifications() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pac-rattle-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the pac-rattle-mcp binary must be executable");
+
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        let requests = [
+            "{ this is not json".to_string(),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pac_rattle_verify","arguments":{"cert_path":"/nonexistent/pac-rattle/missing.pratt"}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pac_rattle_nope","arguments":{}}}"#.to_string(),
+        ];
+        for request in requests {
+            writeln!(stdin, "{}", request).unwrap();
+        }
+        stdin.flush().unwrap();
+    }
+
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let messages: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line must be JSON-RPC"))
+        .collect();
+    assert_eq!(
+        messages.len(),
+        4,
+        "notifications must not get a reply: {}",
+        stdout
+    );
+    assert_eq!(messages[0]["error"]["code"], -32700);
+    assert_eq!(messages[1]["id"], 1);
+    assert!(messages[1].get("result").is_some());
+    assert_eq!(messages[2]["result"]["isError"], true);
+    assert_eq!(messages[2]["result"]["structuredContent"]["ok"], false);
+    assert!(messages[2]["result"]["structuredContent"]["error"]
+        .as_str()
+        .is_some_and(|error| error.contains("No such file")));
+    assert_eq!(messages[3]["result"]["isError"], true);
+    assert!(messages[3]["result"]["structuredContent"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown tool pac_rattle_nope"));
 }
 
 #[test]

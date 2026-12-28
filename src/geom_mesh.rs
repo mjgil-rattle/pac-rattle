@@ -1,7 +1,8 @@
 //! Deterministic half-edge topological mesh data structures and physical measurement verifiers.
 use crate::core_stats::Interval;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+
+use crate::fast_hash::{FastMap, FastSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point3D {
@@ -47,7 +48,8 @@ impl Mesh {
     pub fn euler_characteristic(&self) -> (i32, usize, usize, usize) {
         let v = self.vertices.len();
         let f = self.faces.len();
-        let mut unique_edges = HashSet::new();
+        let mut unique_edges: FastSet<(usize, usize)> =
+            FastSet::with_capacity_and_hasher(f.saturating_mul(2), Default::default());
         for face in &self.faces {
             let len = face.len();
             for i in 0..len {
@@ -62,6 +64,21 @@ impl Mesh {
         (chi, v, e, f)
     }
 
+    /// The topology a single audit needs: Euler characteristic, vertex, edge
+    /// and face counts, shell count, and genus, computed without repeating the
+    /// edge and component passes.
+    pub fn topology(&self) -> (i32, usize, usize, usize, usize, Option<u32>) {
+        let (chi, v, e, f) = self.euler_characteristic();
+        let shells = self.connected_components();
+        let twice = 2 * shells as i32 - chi;
+        let genus = if twice >= 0 && twice % 2 == 0 {
+            Some((twice / 2) as u32)
+        } else {
+            None
+        };
+        (chi, v, e, f, shells, genus)
+    }
+
     /// Whether every undirected edge is shared by exactly two faces.
     ///
     /// This is the cheap structural test. It does *not* check that the faces
@@ -70,7 +87,10 @@ impl Mesh {
     /// [`Mesh::verify_manifold_and_no_flaps`], which the pipeline treats as
     /// the manifoldness contract.
     pub fn is_watertight_manifold(&self) -> bool {
-        let mut edge_count = HashMap::new();
+        let mut edge_count: FastMap<(usize, usize), usize> = FastMap::with_capacity_and_hasher(
+            self.faces.len().saturating_mul(2),
+            Default::default(),
+        );
         for face in &self.faces {
             let len = face.len();
             for i in 0..len {
@@ -207,18 +227,27 @@ impl Mesh {
                 }
             }
         }
-        let used: HashSet<usize> = self
-            .faces
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&index| index < self.vertices.len())
-            .collect();
-        let mut roots: HashSet<usize> = HashSet::new();
-        for vertex in used {
-            roots.insert(find(&mut parent, vertex));
+        let n = self.vertices.len();
+        let mut used = vec![false; n];
+        for face in &self.faces {
+            for &index in face {
+                if index < n {
+                    used[index] = true;
+                }
+            }
         }
-        roots.len()
+        let mut seen_root = vec![false; n];
+        let mut count = 0;
+        for (vertex, &is_used) in used.iter().enumerate() {
+            if is_used {
+                let root = find(&mut parent, vertex);
+                if !seen_root[root] {
+                    seen_root[root] = true;
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// The genus of the surface, for a closed orientable one.
@@ -240,7 +269,10 @@ impl Mesh {
     /// Counts the edges that are not shared by exactly two faces: the boundary
     /// edges (one face) and the non-manifold edges (three or more).
     pub fn edge_accounting(&self) -> (usize, usize) {
-        let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut counts: FastMap<(usize, usize), usize> = FastMap::with_capacity_and_hasher(
+            self.faces.len().saturating_mul(2),
+            Default::default(),
+        );
         for face in &self.faces {
             for i in 0..face.len() {
                 let a = face[i];
@@ -266,6 +298,10 @@ impl Mesh {
         if triangles.is_empty() {
             return None;
         }
+        let mut order: Vec<usize> = (0..triangles.len()).collect();
+        let mut nodes: Vec<BvhNode> = Vec::new();
+        build_bvh(&triangles, &mut order, 0, &mut nodes);
+
         let stride = (triangles.len() / MAX_SAMPLES).max(1);
         let mut thinnest = f64::INFINITY;
 
@@ -290,17 +326,15 @@ impl Mesh {
             );
             let direction = Point3D::new(-normal.x, -normal.y, -normal.z);
 
-            let mut nearest = f64::INFINITY;
-            for (other_index, other) in triangles.iter().enumerate() {
-                if other_index == index {
-                    continue;
-                }
-                if let Some(distance) = ray_triangle(origin, direction, &other.points) {
-                    if distance > 1e-9 && distance < nearest {
-                        nearest = distance;
-                    }
-                }
-            }
+            let mut nearest = nearest_ray_hit(
+                &nodes,
+                &order,
+                &triangles,
+                origin,
+                direction,
+                index,
+                f64::INFINITY,
+            );
             // A consistently wound mesh can still be wound *inward* — the
             // orientation check accepts either as long as it is consistent —
             // so if the inward ray found nothing, try the other direction.
@@ -310,16 +344,15 @@ impl Mesh {
                     centroid.y + normal.y * 1e-6,
                     centroid.z + normal.z * 1e-6,
                 );
-                for (other_index, other) in triangles.iter().enumerate() {
-                    if other_index == index {
-                        continue;
-                    }
-                    if let Some(distance) = ray_triangle(outward_origin, normal, &other.points) {
-                        if distance > 1e-9 && distance < nearest {
-                            nearest = distance;
-                        }
-                    }
-                }
+                nearest = nearest_ray_hit(
+                    &nodes,
+                    &order,
+                    &triangles,
+                    outward_origin,
+                    normal,
+                    index,
+                    f64::INFINITY,
+                );
             }
             if nearest < thinnest {
                 thinnest = nearest;
@@ -533,8 +566,9 @@ impl Mesh {
             return self.clone();
         }
         let mut remap = vec![0usize; self.vertices.len()];
-        let mut unique: Vec<Point3D> = Vec::new();
-        let mut seen: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        let mut unique: Vec<Point3D> = Vec::with_capacity(self.vertices.len());
+        let mut seen: FastMap<(i64, i64, i64), usize> =
+            FastMap::with_capacity_and_hasher(self.vertices.len(), Default::default());
         for (index, vertex) in self.vertices.iter().enumerate() {
             let key = (
                 (vertex.x / tolerance).round() as i64,
@@ -608,19 +642,24 @@ impl Mesh {
             }
         }
 
-        let used: HashSet<usize> = self
-            .faces
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&index| index < self.vertices.len())
-            .collect();
-        if used.is_empty() {
-            return false;
+        let n = self.vertices.len();
+        let mut used = vec![false; n];
+        let mut first = None;
+        for face in &self.faces {
+            for &index in face {
+                if index < n && !used[index] {
+                    used[index] = true;
+                    if first.is_none() {
+                        first = Some(index);
+                    }
+                }
+            }
         }
-        let first = used.iter().next().copied().unwrap();
+        let Some(first) = first else {
+            return false;
+        };
         let root = find(&mut parent, first);
-        used.iter().all(|&vertex| find(&mut parent, vertex) == root)
+        (0..n).all(|vertex| !used[vertex] || find(&mut parent, vertex) == root)
     }
 
     /// A strict topological audit of the surface.
@@ -635,8 +674,11 @@ impl Mesh {
     ///   pinch point or a bow tie), and
     /// * a surface made of more than one connected component.
     pub fn verify_manifold_and_no_flaps(&self) -> Result<(), String> {
-        let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut directed: HashMap<(usize, usize), usize> = HashMap::new();
+        let capacity = self.faces.len().saturating_mul(2);
+        let mut edge_count: FastMap<(usize, usize), usize> =
+            FastMap::with_capacity_and_hasher(capacity, Default::default());
+        let mut directed: FastMap<(usize, usize), usize> =
+            FastMap::with_capacity_and_hasher(capacity, Default::default());
 
         for face in &self.faces {
             if face.len() < 3 {
@@ -699,26 +741,62 @@ impl Mesh {
     /// faces meet — a bow tie — because every edge around it still has exactly
     /// two faces. The link of such a vertex is two cycles rather than one.
     fn verify_vertex_links(&self) -> Result<(), String> {
-        // The faces that use each edge.
-        let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        let vertex_count = self.vertices.len();
+        // The two faces incident to every edge, filled in one pass. The caller
+        // has already checked that every edge has exactly two faces.
+        let mut edge_faces: FastMap<(usize, usize), [usize; 2]> = FastMap::with_capacity_and_hasher(
+            self.faces.len().saturating_mul(2),
+            Default::default(),
+        );
         for (face_index, face) in self.faces.iter().enumerate() {
-            for i in 0..face.len() {
+            let len = face.len();
+            for i in 0..len {
                 let v1 = face[i];
-                let v2 = face[(i + 1) % face.len()];
+                let v2 = face[(i + 1) % len];
                 let edge = if v1 < v2 { (v1, v2) } else { (v2, v1) };
-                edge_faces.entry(edge).or_default().push(face_index);
+                let entry = edge_faces.entry(edge).or_insert([usize::MAX; 2]);
+                if entry[0] == usize::MAX {
+                    entry[0] = face_index;
+                } else if entry[1] == usize::MAX {
+                    entry[1] = face_index;
+                }
             }
         }
 
-        // The faces that touch each vertex.
-        let mut incident: HashMap<usize, Vec<usize>> = HashMap::new();
+        // Incident faces per vertex in CSR form: no per-vertex maps or
+        // allocations while walking each vertex's link.
+        let mut counts = vec![0usize; vertex_count];
+        for face in &self.faces {
+            for &vertex in face {
+                if vertex < vertex_count {
+                    counts[vertex] += 1;
+                }
+            }
+        }
+        let mut offsets = vec![0usize; vertex_count + 1];
+        for vertex in 0..vertex_count {
+            offsets[vertex + 1] = offsets[vertex] + counts[vertex];
+        }
+        let mut cursor = offsets.clone();
+        let mut incident_faces = vec![0usize; offsets[vertex_count]];
         for (face_index, face) in self.faces.iter().enumerate() {
             for &vertex in face {
-                incident.entry(vertex).or_default().push(face_index);
+                if vertex < vertex_count {
+                    incident_faces[cursor[vertex]] = face_index;
+                    cursor[vertex] += 1;
+                }
             }
         }
 
-        for (vertex, faces) in &incident {
+        let mut marks = vec![0u32; self.faces.len()];
+        let mut stamp = 0u32;
+        let mut stack: Vec<usize> = Vec::new();
+
+        for vertex in 0..vertex_count {
+            let faces = &incident_faces[offsets[vertex]..offsets[vertex + 1]];
+            if faces.is_empty() {
+                continue;
+            }
             if faces.len() < 3 {
                 return Err(format!(
                     "Dangling flap or isolated vertex v{}: only {} faces meet there, a closed surface needs at least 3",
@@ -727,45 +805,48 @@ impl Mesh {
                 ));
             }
 
-            // Two faces are neighbours around the vertex when they share an
-            // edge that contains it.
-            let mut adjacency: HashMap<usize, Vec<usize>> = HashMap::new();
-            for &face_index in faces {
-                let face = &self.faces[face_index];
-                let len = face.len();
-                for corner in 0..len {
-                    if face[corner] != *vertex {
-                        continue;
-                    }
-                    let other = face[(corner + 1) % len];
-                    let edge = if *vertex < other {
-                        (*vertex, other)
-                    } else {
-                        (other, *vertex)
-                    };
-                    for &other_face in &edge_faces[&edge] {
-                        if other_face != face_index {
-                            adjacency.entry(face_index).or_default().push(other_face);
-                        }
-                    }
-                }
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                marks.fill(0);
+                stamp = 1;
             }
-
-            // Count the connected components of the link.
-            let mut seen: HashSet<usize> = HashSet::new();
-            let mut components = 0;
+            let mut components = 0usize;
             for &start in faces {
-                if seen.contains(&start) {
+                if marks[start] == stamp {
                     continue;
                 }
                 components += 1;
-                let mut stack = vec![start];
-                seen.insert(start);
+                if components > 1 {
+                    break;
+                }
+                stack.clear();
+                stack.push(start);
+                marks[start] = stamp;
                 while let Some(current) = stack.pop() {
-                    if let Some(neighbours) = adjacency.get(&current) {
-                        for &neighbour in neighbours {
-                            if seen.insert(neighbour) {
-                                stack.push(neighbour);
+                    let face = &self.faces[current];
+                    let len = face.len();
+                    for corner in 0..len {
+                        if face[corner] != vertex {
+                            continue;
+                        }
+                        let previous = face[(corner + len - 1) % len];
+                        let next = face[(corner + 1) % len];
+                        for other in [previous, next] {
+                            let edge = if vertex < other {
+                                (vertex, other)
+                            } else {
+                                (other, vertex)
+                            };
+                            if let Some(pair) = edge_faces.get(&edge) {
+                                for &other_face in pair {
+                                    if other_face != current
+                                        && other_face != usize::MAX
+                                        && marks[other_face] != stamp
+                                    {
+                                        marks[other_face] = stamp;
+                                        stack.push(other_face);
+                                    }
+                                }
                             }
                         }
                     }
@@ -871,16 +952,24 @@ impl MeasurementSpec {
     /// `max_genus = 0` is the genus-0 solid the reference assets are; a class
     /// that legitimately has handles raises it rather than being rejected.
     pub fn verify_genus(&self, mesh: &Mesh) -> Result<u32, String> {
-        let genus = mesh.genus().ok_or_else(|| {
-            "Topological measure is undefined: the surface is not a closed orientable one"
-                .to_string()
-        })?;
+        let (chi, _, _, _, shells, _) = mesh.topology();
+        self.verify_genus_with(chi, shells)
+    }
+
+    /// The genus contract applied to topology already computed by the caller.
+    pub fn verify_genus_with(&self, chi: i32, shells: usize) -> Result<u32, String> {
+        let twice = 2 * shells as i32 - chi;
+        if twice < 0 || twice % 2 != 0 {
+            return Err(
+                "Topological measure is undefined: the surface is not a closed orientable one"
+                    .to_string(),
+            );
+        }
+        let genus = (twice / 2) as u32;
         if genus > self.max_genus {
             return Err(format!(
                 "Topological violation: genus {} exceeds the maximum {} (euler characteristic {})",
-                genus,
-                self.max_genus,
-                mesh.euler_characteristic().0
+                genus, self.max_genus, chi
             ));
         }
         Ok(genus)
@@ -909,7 +998,11 @@ impl MeasurementSpec {
     /// replaces, so every external check passes. The enclosed volume does
     /// not: the shell encloses less material than its bounding box can hold.
     pub fn verify_volumetric_integrity(&self, mesh: &Mesh) -> Result<(), String> {
-        let ratio = mesh.enclosed_volume_ratio();
+        self.verify_volumetric_ratio(mesh.enclosed_volume_ratio())
+    }
+
+    /// The volume floor applied to a ratio already computed by the caller.
+    pub fn verify_volumetric_ratio(&self, ratio: f64) -> Result<(), String> {
         if ratio < self.min_volumetric_ratio {
             return Err(format!(
                 "Volumetric structural deficiency: enclosed volume fills {:.3} of the bounding box, required at least {:.3}",
@@ -1145,6 +1238,132 @@ fn ray_triangle(origin: Point3D, direction: Point3D, tri: &[Point3D; 3]) -> Opti
     } else {
         None
     }
+}
+
+/// Whether a ray reaches the box at all before `max_t` (slab test).
+fn ray_reaches_aabb(
+    origin: Point3D,
+    direction: Point3D,
+    inverse: [f64; 3],
+    aabb: &Aabb,
+    max_t: f64,
+) -> bool {
+    let o = [origin.x, origin.y, origin.z];
+    let d = [direction.x, direction.y, direction.z];
+    let mut tmin = 0.0_f64;
+    let mut tmax = max_t;
+    for axis in 0..3 {
+        if d[axis].abs() < 1e-12 {
+            if o[axis] < aabb.min[axis] || o[axis] > aabb.max[axis] {
+                return false;
+            }
+        } else {
+            let mut t1 = (aabb.min[axis] - o[axis]) * inverse[axis];
+            let mut t2 = (aabb.max[axis] - o[axis]) * inverse[axis];
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            if t1 > tmin {
+                tmin = t1;
+            }
+            if t2 < tmax {
+                tmax = t2;
+            }
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn aabb_distance_sq(aabb: &Aabb, point: Point3D) -> f64 {
+    let p = [point.x, point.y, point.z];
+    let mut total = 0.0;
+    for (axis, &coordinate) in p.iter().enumerate() {
+        let delta = if coordinate < aabb.min[axis] {
+            aabb.min[axis] - coordinate
+        } else if coordinate > aabb.max[axis] {
+            coordinate - aabb.max[axis]
+        } else {
+            0.0
+        };
+        total += delta * delta;
+    }
+    total
+}
+
+/// The distance to the closest triangle hit by a ray, using the BVH to prune
+/// boxes the ray misses or that lie beyond an already-found hit.
+fn nearest_ray_hit(
+    nodes: &[BvhNode],
+    order: &[usize],
+    tris: &[Tri],
+    origin: Point3D,
+    direction: Point3D,
+    skip_index: usize,
+    max_t: f64,
+) -> f64 {
+    struct RayCaster<'a> {
+        nodes: &'a [BvhNode],
+        order: &'a [usize],
+        tris: &'a [Tri],
+        origin: Point3D,
+        direction: Point3D,
+        inverse: [f64; 3],
+        skip_index: usize,
+    }
+    impl RayCaster<'_> {
+        fn nearest(&self, node: usize, best: f64) -> f64 {
+            let current = &self.nodes[node];
+            if !ray_reaches_aabb(
+                self.origin,
+                self.direction,
+                self.inverse,
+                &current.aabb,
+                best,
+            ) {
+                return best;
+            }
+            if current.left == 0 && current.right == 0 {
+                let mut nearest = best;
+                for &index in &self.order[current.start..current.end] {
+                    if index == self.skip_index {
+                        continue;
+                    }
+                    if let Some(distance) =
+                        ray_triangle(self.origin, self.direction, &self.tris[index].points)
+                    {
+                        if distance > 1e-9 && distance < nearest {
+                            nearest = distance;
+                        }
+                    }
+                }
+                return nearest;
+            }
+            let left = &self.nodes[current.left];
+            let right = &self.nodes[current.right];
+            let (first, second) = if aabb_distance_sq(&left.aabb, self.origin)
+                <= aabb_distance_sq(&right.aabb, self.origin)
+            {
+                (current.left, current.right)
+            } else {
+                (current.right, current.left)
+            };
+            let best = self.nearest(first, best);
+            self.nearest(second, best)
+        }
+    }
+    let caster = RayCaster {
+        nodes,
+        order,
+        tris,
+        origin,
+        direction,
+        inverse: [1.0 / direction.x, 1.0 / direction.y, 1.0 / direction.z],
+        skip_index,
+    };
+    caster.nearest(0, max_t)
 }
 
 /// Two triangles intersect if an edge of either crosses the other, or if they
@@ -1599,6 +1818,100 @@ mod tests {
             faces: vec![vec![0, 1, 2], vec![3, 4, 5]],
         };
         assert!(crossing.has_self_intersection());
+    }
+
+    #[test]
+    fn topology_summary_matches_the_individual_topology_calls() {
+        let mesh = cube();
+        let (chi, v, e, f, shells, genus) = mesh.topology();
+        assert_eq!((chi, v, e, f), mesh.euler_characteristic());
+        assert_eq!(shells, mesh.connected_components());
+        assert_eq!(genus, mesh.genus());
+        assert_eq!((chi, genus, shells), (2, Some(0), 1));
+    }
+
+    #[test]
+    fn min_wall_thickness_matches_a_brute_force_ray_cast() {
+        fn brute_force(mesh: &Mesh) -> Option<f64> {
+            let triangles = mesh.triangles();
+            if triangles.is_empty() {
+                return None;
+            }
+            let stride = (triangles.len() / 512).max(1);
+            let mut thinnest = f64::INFINITY;
+            for (index, triangle) in triangles.iter().enumerate().step_by(stride) {
+                let [a, b, c] = triangle.points;
+                let centroid = Point3D::new(
+                    (a.x + b.x + c.x) / 3.0,
+                    (a.y + b.y + c.y) / 3.0,
+                    (a.z + b.z + c.z) / 3.0,
+                );
+                let normal = cross(&sub(b, a), &sub(c, a));
+                let length =
+                    (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                if length < 1e-12 {
+                    continue;
+                }
+                let normal = Point3D::new(normal.x / length, normal.y / length, normal.z / length);
+                let origin = Point3D::new(
+                    centroid.x - normal.x * 1e-6,
+                    centroid.y - normal.y * 1e-6,
+                    centroid.z - normal.z * 1e-6,
+                );
+                let direction = Point3D::new(-normal.x, -normal.y, -normal.z);
+                let mut nearest = f64::INFINITY;
+                for (other_index, other) in triangles.iter().enumerate() {
+                    if other_index == index {
+                        continue;
+                    }
+                    if let Some(distance) = ray_triangle(origin, direction, &other.points) {
+                        if distance > 1e-9 && distance < nearest {
+                            nearest = distance;
+                        }
+                    }
+                }
+                if !nearest.is_finite() {
+                    let outward_origin = Point3D::new(
+                        centroid.x + normal.x * 1e-6,
+                        centroid.y + normal.y * 1e-6,
+                        centroid.z + normal.z * 1e-6,
+                    );
+                    for (other_index, other) in triangles.iter().enumerate() {
+                        if other_index == index {
+                            continue;
+                        }
+                        if let Some(distance) = ray_triangle(outward_origin, normal, &other.points)
+                        {
+                            if distance > 1e-9 && distance < nearest {
+                                nearest = distance;
+                            }
+                        }
+                    }
+                }
+                if nearest < thinnest {
+                    thinnest = nearest;
+                }
+            }
+            thinnest.is_finite().then_some(thinnest)
+        }
+
+        let mut thin_box = cube();
+        for vertex in &mut thin_box.vertices {
+            vertex.z *= 0.2;
+        }
+        for mesh in [cube(), thin_box] {
+            let fast = mesh.min_wall_thickness();
+            let slow = brute_force(&mesh);
+            match (fast, slow) {
+                (Some(fast), Some(slow)) => assert!(
+                    (fast - slow).abs() < 1e-9,
+                    "BVH wall thickness {} != brute force {}",
+                    fast,
+                    slow
+                ),
+                (fast, slow) => assert_eq!(fast.is_some(), slow.is_some()),
+            }
+        }
     }
 
     #[test]

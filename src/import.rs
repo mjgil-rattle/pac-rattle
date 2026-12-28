@@ -148,6 +148,12 @@ impl Imported {
     /// Every part merged into one mesh, welded again across the part
     /// boundaries, which is what a whole-model audit is asked about.
     pub fn merged(&self) -> Mesh {
+        // A single-part import was welded with the same bounding box the
+        // merged mesh would have, so the second weld would reproduce it
+        // exactly at the cost of another full pass over the vertices.
+        if self.parts.len() == 1 {
+            return self.parts[0].mesh.clone();
+        }
         let mut vertices = Vec::new();
         let mut faces = Vec::new();
         for part in &self.parts {
